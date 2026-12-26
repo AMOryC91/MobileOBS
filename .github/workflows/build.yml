@@ -1,0 +1,39 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find and unpack project archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(find . -maxdepth 1 -type f -name 'MobileOBS_v*.zip' | sort -V | tail -n 1)"
+          test -n "$archive"
+          unzip -q "$archive" -d unpacked
+          test -f unpacked/MobileOBS/settings.gradle.kts
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Run tests and build debug APK
+        working-directory: unpacked/MobileOBS
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle :domain:test :app:assembleDebug --stacktrace
+          test -f app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MobileOBS-debug-apk
+          path: unpacked/MobileOBS/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
