@@ -6,3 +6,5 @@
 
 UI (MVVM) -> интерфейсы domain -> реализации data.
 Планируемый общий pipeline: Capture -> Composition -> Audio Mix -> A/V Sync -> Encode -> Record/Stream.
+
+0.4.0: VirtualDisplay -> SurfaceTexture -> Compositor (слои из SceneBus) -> MediaCodec.

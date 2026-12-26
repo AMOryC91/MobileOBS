@@ -66,6 +66,7 @@ private fun Screen(route: String, vm: StudioViewModel) {
             "Studio" -> Studio(vm)
             "Recording" -> RecordingPanel(vm)
             "Audio Mixer" -> AudioMixer()
+            "Sources" -> Sources(vm)
             "Scenes" -> Scenes(vm)
             "Settings" -> Settings(vm)
             "Diagnostics" -> {
@@ -98,12 +99,23 @@ private fun Scenes(vm: StudioViewModel) {
     var name by rememberSaveable { mutableStateOf("") }
     OutlinedTextField(name, { name = it }, label = { Text("Название сцены") })
     Button(onClick = { vm.add(name); name = "" }, enabled = name.isNotBlank()) { Text("Добавить") }
+    var doomed by remember { mutableStateOf<Long?>(null) }
     scenes.forEach {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(it.name, Modifier.weight(1f))
             TextButton(onClick = { vm.select(it.id) }) { Text("Выбрать") }
-            TextButton(onClick = { vm.delete(it.id) }) { Text("Удалить") }
+            TextButton(onClick = { vm.duplicate(it) }) { Text("⧉") }
+            TextButton(onClick = { vm.rename(it.id, name) }, enabled = name.isNotBlank()) { Text("✎") }
+            TextButton(onClick = { doomed = it.id }) { Text("✕") }
         }
+    }
+    doomed?.let { id ->
+        AlertDialog(
+            onDismissRequest = { doomed = null },
+            title = { Text("Удалить сцену и её источники?") },
+            confirmButton = { TextButton(onClick = { vm.delete(id); doomed = null }) { Text("Удалить") } },
+            dismissButton = { TextButton(onClick = { doomed = null }) { Text("Отмена") } },
+        )
     }
 }
 

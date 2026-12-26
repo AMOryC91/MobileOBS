@@ -16,12 +16,15 @@ data class SceneEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val na
 interface SceneDao {
     @Query("SELECT * FROM scenes ORDER BY id")
     fun observe(): Flow<List<SceneEntity>>
+    @Query("UPDATE scenes SET name = :name WHERE id = :id")
+    suspend fun rename(id: Long, name: String)
     @Insert suspend fun insert(scene: SceneEntity): Long
     @Query("DELETE FROM scenes WHERE id = :id")
     suspend fun delete(id: Long)
 }
 
-@Database(entities = [SceneEntity::class], version = 1, exportSchema = false)
+@Database(entities = [SceneEntity::class, LayerEntity::class], version = 2, exportSchema = false)
 abstract class ObsDatabase : RoomDatabase() {
     abstract fun scenes(): SceneDao
+    abstract fun layers(): LayerDao
 }

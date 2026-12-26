@@ -1,13 +1,27 @@
 name: Build APK
 on: [push, workflow_dispatch]
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Import ZIP into repository root
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip=$(ls MobileOBS_v*.zip 2>/dev/null | sort -V | tail -1 || true)
+          if [ -n "$zip" ]; then
+            unzip -q -o "$zip" -x '.github/*'
+            rm MobileOBS_v*.zip
+            git config user.name github-actions
+            git config user.email github-actions@users.noreply.github.com
+            git add -A
+            git commit -m "Import $zip"
+            git push
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -15,16 +29,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-      - name: Test and build APK
+      - name: Test and build
         shell: bash
         run: |
           set -euo pipefail
-          gradle :domain:test :app:assembleDebug --stacktrace 2>&1 | tee build.log
+          gradle :domain:test :app:assembleDebug --stacktrace 2>&1 | tee -a build.log
           test -f app/build/outputs/apk/debug/app-debug.apk
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MobileOBS-v0.3.0-debug-APK
+          name: apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
       - name: Generate wrapper

@@ -44,6 +44,7 @@ internal class ScreenRecorder(
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var surface: Surface? = null
+        var gl: Compositor? = null
         var display: VirtualDisplay? = null
         var file: ParcelFileDescriptor? = null
         var uri: Uri? = null
@@ -85,6 +86,8 @@ internal class ScreenRecorder(
             enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             surface = enc.createInputSurface()
             enc.start()
+            val compositor = Compositor(context, surface, w, h)
+            gl = compositor
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, "OBS_${System.currentTimeMillis()}.mp4")
                 put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
@@ -98,7 +101,7 @@ internal class ScreenRecorder(
             muxer = mux
             display = projection.createVirtualDisplay(
                 "MobileOBS", w, h, metrics.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, compositor.screen, null, null,
             )
             info = "${w}x$h, ${settings.fps} FPS, ${encoder.name}" +
                 if (encoder.isHardwareAccelerated) " (аппаратный)" else " (программный)"
@@ -115,6 +118,7 @@ internal class ScreenRecorder(
                 }
             }
             var muxing = false
+            var nextFrame = 0L
             var needKey = false
             var wasPaused = false
             var videoDone = false
@@ -157,11 +161,15 @@ internal class ScreenRecorder(
                         muxing = true
                     }
                 }
+                if (stopUs == null && now >= nextFrame && (muxing || track < 0)) {
+                    compositor.draw()
+                    nextFrame = now + 1_000_000L / settings.fps
+                }
                 if (videoDone || (track >= 0 && !muxing)) {
                     Thread.sleep(5)
                     continue
                 }
-                val index = enc.dequeueOutputBuffer(buffer, 10_000)
+                val index = enc.dequeueOutputBuffer(buffer, 4_000)
                 if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) track = mux.addTrack(enc.outputFormat)
                 if (index < 0) continue
                 val config = buffer.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
@@ -187,6 +195,7 @@ internal class ScreenRecorder(
         } finally {
             runCatching { display?.release() }
             runCatching { audio?.release() }
+            runCatching { gl?.release() }
             if (last >= 0) saved = runCatching { muxer!!.stop() }.isSuccess
             runCatching { muxer?.release() }
             runCatching { codec?.stop() }
