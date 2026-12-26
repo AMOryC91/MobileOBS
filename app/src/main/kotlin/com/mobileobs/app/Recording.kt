@@ -37,7 +37,7 @@ fun RecordingPanel(vm: StudioViewModel) {
     fun ask() = capture.launch(
         context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(),
     )
-    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         ask()
     }
     val time = "%02d:%02d".format(state.seconds / 60, state.seconds % 60)
@@ -46,8 +46,9 @@ fun RecordingPanel(vm: StudioViewModel) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.status == Status.IDLE) {
             Button(onClick = {
-                if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                else ask()
+                val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
+                notifications.launch(needed.toTypedArray())
             }) { Text("Начать запись") }
         } else {
             OutlinedButton(

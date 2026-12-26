@@ -24,13 +24,12 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MobileOBS-v0.2.0-debug-APK
+          name: MobileOBS-v0.3.0-debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-      - name: Generate Gradle wrapper
+      - name: Generate wrapper
         run: gradle wrapper --gradle-version 8.13
-      - name: Upload Gradle wrapper
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: gradle-wrapper
           path: |

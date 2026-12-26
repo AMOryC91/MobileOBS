@@ -16,11 +16,11 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.Surface
+import com.mobileobs.domain.PauseClock
 import com.mobileobs.domain.VideoSettings
 import com.mobileobs.domain.scaledSize
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +48,8 @@ internal class ScreenRecorder(
         var file: ParcelFileDescriptor? = null
         var uri: Uri? = null
         var track = -1
+        var audio: AudioEngine? = null
+        var audioNote = "без звука"
         var last = -1L
         var saved = false
         var failure: String? = null
@@ -102,53 +104,89 @@ internal class ScreenRecorder(
                 if (encoder.isHardwareAccelerated) " (аппаратный)" else " (программный)"
 
             val buffer = MediaCodec.BufferInfo()
-            var base = -1L
-            var rebase = false
-            var recordedMs = 0L
-            var tick = SystemClock.elapsedRealtime()
-            var deadline = 0L
-            while (true) {
-                val now = SystemClock.elapsedRealtime()
-                if (!paused && deadline == 0L) recordedMs += now - tick
-                tick = now
-                if (stopRequested && deadline == 0L) {
-                    deadline = now + 3000
+            val startUs = System.nanoTime() / 1000
+            val clock = PauseClock(startUs)
+            if (AudioEngine.wanted(context)) {
+                try {
+                    audio = AudioEngine(context, projection, clock)
+                    audioNote = "звук AAC"
+                } catch (e: Exception) {
+                    audioNote = "без звука: ${e.message}"
+                }
+            }
+            var muxing = false
+            var needKey = false
+            var wasPaused = false
+            var videoDone = false
+            var shift: Long? = null
+            var stopUs: Long? = null
+            var seconds = 0L
+            while (!videoDone || audio?.done == false) {
+                val now = System.nanoTime() / 1000
+                if (stopRequested && stopUs == null) {
+                    stopUs = now
                     display?.surface = null
                     enc.signalEndOfInputStream()
                 }
-                if (deadline != 0L && now > deadline) break
-                val status = if (deadline != 0L) Status.SAVING else if (paused) Status.PAUSED else Status.RECORDING
-                Recorder.state.value = RecordingState(status, recordedMs / 1000, info)
-                if (paused) rebase = true
-                else if (rebase) enc.setParameters(Bundle().apply {
+                if (stopUs != null && now > stopUs + 3_000_000) break
+                if (paused != wasPaused && stopUs == null) {
+                    wasPaused = paused
+                    if (paused) clock.pause(now) else { clock.resume(now); needKey = true }
+                }
+                clock.map(now)?.let { seconds = it / 1_000_000 }
+                val status = if (stopUs != null) Status.SAVING else if (wasPaused) Status.PAUSED else Status.RECORDING
+                Recorder.state.value = RecordingState(status, seconds, "$info, $audioNote")
+                if (needKey) enc.setParameters(Bundle().apply {
                     putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
                 })
-
-                val index = enc.dequeueOutputBuffer(buffer, 10_000)
-                if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    track = mux.addTrack(enc.outputFormat)
-                    mux.start()
+                try {
+                    audio?.step(mux, muxing, stopUs)
+                } catch (e: Exception) {
+                    audio?.release()
+                    audio = null
+                    audioNote = "звук отключён из-за ошибки: ${e.message}"
                 }
+                if (!muxing) {
+                    if (audio?.track == -1 && now > startUs + 3_000_000) {
+                        audio?.release()
+                        audio = null
+                        audioNote = "без звука: кодер не ответил"
+                    }
+                    if (track >= 0 && audio?.track != -1) {
+                        mux.start()
+                        muxing = true
+                    }
+                }
+                if (videoDone || (track >= 0 && !muxing)) {
+                    Thread.sleep(5)
+                    continue
+                }
+                val index = enc.dequeueOutputBuffer(buffer, 10_000)
+                if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) track = mux.addTrack(enc.outputFormat)
                 if (index < 0) continue
                 val config = buffer.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
                 val key = buffer.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-                if (!paused && !config && buffer.size > 0 && track >= 0 && (!rebase || key)) {
-                    val pts = buffer.presentationTimeUs
-                    if (base < 0) base = pts
-                    else if (rebase) base = pts - (last + 1_000_000L / settings.fps)
-                    rebase = false
-                    last = maxOf(pts - base, last + 1)
-                    buffer.presentationTimeUs = last
-                    mux.writeSampleData(track, enc.getOutputBuffer(index)!!, buffer)
+                if (!config && buffer.size > 0 && muxing) {
+                    // Страховка на случай, если кадры помечены другими часами
+                    val offset = shift ?: (now - buffer.presentationTimeUs)
+                        .let { if (kotlin.math.abs(it) > 10_000_000) it else 0L }
+                    shift = offset
+                    val pts = clock.map(buffer.presentationTimeUs + offset)
+                    if (pts != null && (!needKey || key)) {
+                        needKey = false
+                        last = maxOf(pts, last + 1)
+                        buffer.presentationTimeUs = last
+                        mux.writeSampleData(track, enc.getOutputBuffer(index)!!, buffer)
+                    }
                 }
-                val end = buffer.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                videoDone = buffer.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                 enc.releaseOutputBuffer(index, false)
-                if (end) break
             }
         } catch (e: Exception) {
             failure = e.message ?: e.javaClass.simpleName
         } finally {
             runCatching { display?.release() }
+            runCatching { audio?.release() }
             if (last >= 0) saved = runCatching { muxer!!.stop() }.isSuccess
             runCatching { muxer?.release() }
             runCatching { codec?.stop() }
