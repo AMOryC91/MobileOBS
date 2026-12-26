@@ -60,14 +60,13 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
 
 @Composable
 private fun Screen(route: String, vm: StudioViewModel) {
+    if (route == "Scenes" || route == "Sources") return SceneEditor(vm)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when (route) {
             "Studio" -> Studio(vm)
             "Recording" -> RecordingPanel(vm)
             "Audio Mixer" -> AudioMixer()
-            "Sources" -> Sources(vm)
-            "Scenes" -> Scenes(vm)
             "Settings" -> Settings(vm)
             "Diagnostics" -> {
                 Text("Видеоэнкодеры устройства", style = MaterialTheme.typography.titleMedium)
@@ -94,7 +93,7 @@ private fun Studio(vm: StudioViewModel) {
 }
 
 @Composable
-private fun Scenes(vm: StudioViewModel) {
+fun Scenes(vm: StudioViewModel) {
     val scenes by vm.scenes.collectAsStateWithLifecycle(emptyList())
     var name by rememberSaveable { mutableStateOf("") }
     OutlinedTextField(name, { name = it }, label = { Text("Название сцены") })

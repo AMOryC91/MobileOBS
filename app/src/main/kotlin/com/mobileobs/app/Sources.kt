@@ -15,11 +15,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobileobs.domain.*
 
 @Composable
-fun Sources(vm: StudioViewModel) {
+fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
     val context = LocalContext.current
     val scene by vm.activeId.collectAsStateWithLifecycle(null)
     val layers by vm.layers.collectAsStateWithLifecycle(emptyList())
-    var selected by remember { mutableStateOf<Long?>(null) }
     val id = scene ?: return Text("Сначала создайте или выберите сцену")
     fun add(type: LayerType, name: String, content: String = "") = vm.saveLayer(Layer(
         sceneId = id, type = type, name = name, content = content,
@@ -38,6 +37,10 @@ fun Sources(vm: StudioViewModel) {
         TextButton({ add(LayerType.SCREEN, "Экран") }, enabled = layers.none { it.type == LayerType.SCREEN }) {
             Text("+Экран")
         }
+        AddCamera { id ->
+            vm.saveLayer(Layer(sceneId = scene!!, type = LayerType.CAMERA, name = "Камера", content = id,
+                x = 0.6f, y = 0.6f, w = 0.35f, h = 0.35f, order = (layers.maxOfOrNull { it.order } ?: -1) + 1))
+        }
         TextButton({ add(LayerType.COLOR, "Фон") }) { Text("+Цвет") }
         TextButton({ add(LayerType.TEXT, "Текст", "Текст") }) { Text("+Текст") }
         TextButton({ picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) {
@@ -47,7 +50,7 @@ fun Sources(vm: StudioViewModel) {
     Text("Список от нижнего слоя к верхнему")
     layers.forEach { l ->
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            FilterChip(selected == l.id, { selected = l.id }, { Text(l.name) })
+            FilterChip(selected == l.id, { onSelect(l.id) }, { Text(l.name) })
             TextButton({ vm.saveLayer(l.copy(visible = !l.visible)) }) { Text(if (l.visible) "Виден" else "Скрыт") }
             TextButton({ vm.saveLayer(l.copy(locked = !l.locked)) }) { Text(if (l.locked) "🔒" else "🔓") }
             TextButton({ vm.move(layers, l.id, -1) }, enabled = !l.locked) { Text("↓") }
@@ -71,6 +74,7 @@ fun Sources(vm: StudioViewModel) {
                 }
             }
         }
+        if (l.type == LayerType.CAMERA) CameraProps(l) { vm.saveLayer(it) }
         Property("X", l.x, -1f..1f) { vm.saveLayer(l.transformed(x = it)) }
         Property("Y", l.y, -1f..1f) { vm.saveLayer(l.transformed(y = it)) }
         Property("Ширина", l.w, 0.05f..2f) { vm.saveLayer(l.transformed(w = it)) }
@@ -78,6 +82,10 @@ fun Sources(vm: StudioViewModel) {
         Property("Поворот", l.rotation, -180f..180f) { vm.saveLayer(l.transformed(r = it)) }
         Property("Непрозрачность", l.alpha, 0f..1f) { vm.saveLayer(l.copy(alpha = it)) }
         if (l.type == LayerType.IMAGE) {
+            TextButton({
+                vm.saveLayer(l.copy(x = 0f, y = 0f, w = 1f, h = 1f, rotation = 0f,
+                    order = layers.minOf { it.order } - 1))
+            }) { Text("Сделать фоном") }
             FilterChip(l.chroma, { vm.saveLayer(l.copy(chroma = !l.chroma)) }, { Text("Хромакей (зелёный)") })
             Property("Допуск", l.tolerance, 0f..1f) { vm.saveLayer(l.copy(tolerance = it)) }
             Property("Сглаживание", l.smooth, 0f..0.5f) { vm.saveLayer(l.copy(smooth = it)) }

@@ -2,6 +2,11 @@ package com.mobileobs.media
 
 import android.content.Context
 import android.graphics.*
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.display.DisplayManager
+import android.view.Display
+import com.mobileobs.domain.cameraBox
 import android.net.Uri
 import android.opengl.*
 import android.opengl.Matrix
@@ -14,14 +19,18 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.flow.MutableStateFlow
 
-object SceneBus { val layers = MutableStateFlow<List<Layer>>(emptyList()) }
+object SceneBus { val layers = MutableStateFlow<List<Layer>>(emptyList())
+    /** Размеры исходных картинок слоёв: нужны редактору для рамки выделения. */
+    val sizes = MutableStateFlow<Map<Long, Pair<Int, Int>>>(emptyMap())
+}
 
 private const val OES = GLES11Ext.GL_TEXTURE_EXTERNAL_OES
-private const val VERTEX = "attribute vec2 p; attribute vec2 t; uniform mat4 m; varying vec2 v;" +
-    "void main(){ gl_Position=vec4(p,0.,1.); v=(m*vec4(t,0.,1.)).xy; }"
+private const val VERTEX = "attribute vec2 p; attribute vec2 t; uniform mat4 m; varying vec2 v; attribute vec2 q; varying vec2 l;" +
+    "void main(){ l=q; gl_Position=vec4(p,0.,1.); v=(m*vec4(t,0.,1.)).xy; }"
 
 /** Все методы вызываются из одного потока (потока записи). */
-internal class Compositor(private val context: Context, target: Surface, private val w: Int, private val h: Int) {
+internal class Compositor(private val context: Context, target: Surface, private val w: Int, private val h: Int,
+    private val preview: Boolean = false) {
     private val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val eglContext: EGLContext
     private val window: EGLSurface
@@ -59,6 +68,51 @@ internal class Compositor(private val context: Context, target: Surface, private
     private val screenId = texture(OES)
     private val surfaceTexture = SurfaceTexture(screenId).apply { setDefaultBufferSize(w, h) }
     val screen = Surface(surfaceTexture)
+    private val cameraProgram = program(
+        "#extension GL_OES_EGL_image_external : require\nprecision mediump float;" +
+            "uniform samplerExternalOES s; uniform float a,r,b; uniform vec2 size; uniform vec3 bc; varying vec2 v,l;" +
+            "void main(){ vec2 h=size*.5; float d=length(max(abs((l-.5)*size)-(h-r),0.))-r;" +
+            "float mask=1.-smoothstep(-1.,1.,d); vec3 c=texture2D(s,v).rgb; if(b>0.&&d>-b) c=bc;" +
+            "gl_FragColor=vec4(c,1.)*a*mask; }",
+    )
+    private val cameraId = texture(OES)
+    @Volatile private var frameFrom: String? = null
+    private val cameraTexture = SurfaceTexture(cameraId).apply {
+        setDefaultBufferSize(1280, 720)
+        setOnFrameAvailableListener { frameFrom = CameraHub.openId }
+    }
+    private val camera = Surface(cameraTexture)
+    private val cameraMatrix = FloatArray(16)
+    private val manager = context.getSystemService(CameraManager::class.java)
+    private var cameraSize = 720 to 1280
+    private var cameraSizeFor = ""
+
+    /** Скрытый предпросмотр отпускает камеру. */
+    fun cameraActive(on: Boolean) {
+        if (on == attached) return
+        attached = on
+        if (on) CameraHub.add(camera) else CameraHub.remove(camera)
+    }
+    private var attached = false
+
+    private fun orientedSize(id: String): Pair<Int, Int> {
+        val rotation = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).rotation
+        if (id + rotation != cameraSizeFor) {
+            cameraSizeFor = id + rotation
+            val sensor = runCatching {
+                manager.getCameraCharacteristics(id).get(CameraCharacteristics.SENSOR_ORIENTATION)
+            }.getOrNull() ?: 90
+            cameraSize = if ((sensor + rotation * 90) % 180 != 0) 720 to 1280 else 1280 to 720
+        }
+        return cameraSize
+    }
+
+    private val placeholder by lazy {
+        val image = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 64f; color = Color.WHITE; textAlign = Paint.Align.CENTER }
+        Canvas(image).apply { drawColor(0xFF2E4A62.toInt()); drawText("ЭКРАН", 320f, 200f, paint) }
+        texture(GLES20.GL_TEXTURE_2D).also { GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, image, 0); image.recycle() }
+    }
 
     private fun program(fragment: String): Int {
         val id = GLES20.glCreateProgram()
@@ -102,7 +156,7 @@ internal class Compositor(private val context: Context, target: Surface, private
                 val side = maxOf(info.size.width, info.size.height)
                 decoder.setTargetSampleSize(maxOf(1, side / 1280))
             }
-            LayerType.SCREEN -> null
+            LayerType.SCREEN, LayerType.CAMERA -> null
         }
     }.getOrNull()
 
@@ -119,9 +173,23 @@ internal class Compositor(private val context: Context, target: Surface, private
             layers = listOf(Layer(sceneId = 0, type = LayerType.SCREEN, name = "")) + layers
         }
         val used = mutableSetOf<String>()
+        cameraActive(true)
+        cameraTexture.updateTexImage()
+        cameraTexture.getTransformMatrix(cameraMatrix)
+        CameraHub.want(context, layers.lastOrNull { it.type == LayerType.CAMERA && it.visible }?.content)
         for (layer in layers) {
             if (layer.type == LayerType.SCREEN) {
-                if (layer.visible) quad(layer, screenProgram, OES, screenId, screenMatrix, 0, 0)
+                if (!layer.visible) continue
+                if (preview) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, placeholder, identity, 0, 0)
+                else quad(layer, screenProgram, OES, screenId, screenMatrix, 0, 0)
+                continue
+            }
+            if (layer.type == LayerType.CAMERA) {
+                val (sw, sh) = orientedSize(layer.content)
+                if (preview && SceneBus.sizes.value[layer.id] != (sw to sh)) SceneBus.sizes.value += layer.id to (sw to sh)
+                if (layer.visible && CameraHub.openId == layer.content && frameFrom == layer.content) {
+                    quad(layer, cameraProgram, OES, cameraId, cameraMatrix, sw, sh)
+                }
                 continue
             }
             val key = "${layer.type}|${layer.color}|${layer.content}"
@@ -135,6 +203,7 @@ internal class Compositor(private val context: Context, target: Surface, private
                 }
             }
             val (id, bw, bh) = cached
+            if (preview && SceneBus.sizes.value[layer.id] != (bw to bh)) SceneBus.sizes.value += layer.id to (bw to bh)
             if (layer.visible && id != 0) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, id, identity, bw, bh)
         }
         (textures.keys - used).forEach { key ->
@@ -147,11 +216,13 @@ internal class Compositor(private val context: Context, target: Surface, private
     private fun quad(layer: Layer, program: Int, target: Int, id: Int, matrix: FloatArray, bw: Int, bh: Int) {
         var width = layer.w * w
         var height = layer.h * h
-        if (layer.type != LayerType.COLOR && bw > 0) { // вписываем с сохранением пропорций
+        if (layer.type != LayerType.COLOR && layer.type != LayerType.CAMERA && bw > 0) { // вписываем с сохранением пропорций
             val scale = minOf(width / bw, height / bh)
             width = bw * scale
             height = bh * scale
         }
+        val isCamera = layer.type == LayerType.CAMERA
+        if (isCamera) cameraBox(layer.shape, layer.fill, width, height, bw, bh).let { width = it.first; height = it.second }
         val cx = layer.x * w + layer.w * w / 2
         val cy = layer.y * h + layer.h * h / 2
         val angle = Math.toRadians(layer.rotation.toDouble())
@@ -167,9 +238,23 @@ internal class Compositor(private val context: Context, target: Surface, private
         // Экран приходит из SurfaceTexture, а у Bitmap первая строка сверху
         val uv = if (target == OES) floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f)
         else floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
+        val corners = floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)
+        if (isCamera) {
+            // Обрезка по центру без искажения, затем зеркало и поворот
+            val scale = maxOf(width / bw, height / bh)
+            val mirror = if (preview) layer.mirrorPreview else layer.mirrorRecord
+            for (i in 0 until 8 step 2) {
+                var u = (corners[i] - .5f) * width / (bw * scale)
+                var v = (.5f - corners[i + 1]) * height / (bh * scale)
+                if (mirror) u = -u
+                repeat(layer.turn) { val old = u; u = v; v = -old }
+                uv[i] = u + .5f
+                uv[i + 1] = v + .5f
+            }
+        }
         GLES20.glUseProgram(program)
         GLES20.glBindTexture(target, id)
-        listOf("p" to points, "t" to uv).forEach { (name, data) ->
+        (listOf("p" to points, "t" to uv) + if (isCamera) listOf("q" to corners) else emptyList()).forEach { (name, data) ->
             val buffer = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer()
             buffer.put(data).position(0)
             val at = GLES20.glGetAttribLocation(program, name)
@@ -180,6 +265,14 @@ internal class Compositor(private val context: Context, target: Surface, private
             GLES20.glUniform1f(GLES20.glGetUniformLocation(program, name), value)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "m"), 1, false, matrix, 0)
         uniform("a", layer.alpha)
+        if (isCamera) {
+            val side = minOf(width, height)
+            uniform("r", when (layer.shape) { 1 -> layer.radius * side; 3 -> side / 2; else -> 0f })
+            uniform("b", layer.border * side)
+            GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "size"), width, height)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(program, "bc"), Color.red(layer.color) / 255f,
+                Color.green(layer.color) / 255f, Color.blue(layer.color) / 255f)
+        }
         uniform("key", if (layer.chroma) 1f else 0f)
         uniform("tol", layer.tolerance)
         uniform("soft", layer.smooth)
@@ -187,6 +280,9 @@ internal class Compositor(private val context: Context, target: Surface, private
     }
 
     fun release() {
+        cameraActive(false)
+        camera.release()
+        cameraTexture.release()
         screen.release()
         surfaceTexture.release()
         // Уничтожение контекста освобождает текстуры и программы

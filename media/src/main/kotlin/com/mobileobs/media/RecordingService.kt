@@ -51,6 +51,9 @@ class RecordingService : Service() {
             if (Build.VERSION.SDK_INT >= 30 &&
                 checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             ) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (Build.VERSION.SDK_INT >= 30 &&
+                checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            ) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             startForeground(1, notification, type)
             @Suppress("DEPRECATION")
             val data = intent.getParcelableExtra<Intent>("data") ?: error("Нет разрешения")

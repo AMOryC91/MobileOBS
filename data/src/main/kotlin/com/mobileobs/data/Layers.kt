@@ -35,7 +35,9 @@ private fun Layer.entity() = LayerEntity(id, sceneId, JSONObject()
     .put("x", x.toDouble()).put("y", y.toDouble()).put("w", w.toDouble()).put("h", h.toDouble())
     .put("rotation", rotation.toDouble()).put("alpha", alpha.toDouble()).put("order", order)
     .put("visible", visible).put("locked", locked).put("chroma", chroma)
-    .put("tolerance", tolerance.toDouble()).put("smooth", smooth.toDouble()).toString())
+    .put("tolerance", tolerance.toDouble()).put("smooth", smooth.toDouble())
+    .put("shape", shape).put("radius", radius.toDouble()).put("border", border.toDouble()).put("fill", fill)
+    .put("turn", turn).put("mirrorPreview", mirrorPreview).put("mirrorRecord", mirrorRecord).toString())
 
 private fun LayerEntity.layer(): Layer {
     val j = JSONObject(json)
@@ -44,6 +46,8 @@ private fun LayerEntity.layer(): Layer {
         id, sceneId, LayerType.valueOf(j.getString("type")), j.getString("name"), j.getString("content"),
         j.getInt("color"), f("x"), f("y"), f("w"), f("h"), f("rotation"), f("alpha"), j.getInt("order"),
         j.getBoolean("visible"), j.getBoolean("locked"), j.getBoolean("chroma"), f("tolerance"), f("smooth"),
+        j.optInt("shape"), j.optDouble("radius", 0.15).toFloat(), j.optDouble("border", 0.0).toFloat(),
+        j.optBoolean("fill", true), j.optInt("turn"), j.optBoolean("mirrorPreview"), j.optBoolean("mirrorRecord"),
     )
 }
 
