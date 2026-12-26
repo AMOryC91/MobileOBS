@@ -20,3 +20,10 @@ interface SettingsRepository {
 }
 
 fun normalizeSceneName(raw: String): String? = raw.trim().take(40).ifEmpty { null }
+
+/** Масштабирует экран так, чтобы короткая сторона была не больше target; кратно 8. */
+fun scaledSize(width: Int, height: Int, target: Int): Pair<Int, Int> {
+    val scale = minOf(1.0, target.toDouble() / minOf(width, height))
+    fun align(v: Int) = maxOf(8, (v * scale).toInt() / 8 * 8)
+    return align(width) to align(height)
+}

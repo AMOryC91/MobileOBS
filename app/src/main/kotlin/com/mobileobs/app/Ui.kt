@@ -64,6 +64,7 @@ private fun Screen(route: String, vm: StudioViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when (route) {
             "Studio" -> Studio(vm)
+            "Recording" -> RecordingPanel(vm)
             "Scenes" -> Scenes(vm)
             "Settings" -> Settings(vm)
             "Diagnostics" -> {
@@ -87,7 +88,7 @@ private fun Studio(vm: StudioViewModel) {
         FilterChip(selected = it.id == active, onClick = { vm.select(it.id) },
             label = { Text(it.name) })
     }
-    Text("Захват, запись и трансляция появятся на следующих этапах")
+    RecordingPanel(vm)
 }
 
 @Composable

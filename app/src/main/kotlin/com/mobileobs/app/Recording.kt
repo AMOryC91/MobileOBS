@@ -1,0 +1,63 @@
+package com.mobileobs.app
+
+import android.Manifest
+import android.app.Activity
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mobileobs.domain.VideoSettings
+import com.mobileobs.media.Recorder
+import com.mobileobs.media.RecordingService
+import com.mobileobs.media.Status
+
+@Composable
+fun RecordingPanel(vm: StudioViewModel) {
+    val context = LocalContext.current
+    val state by Recorder.state.collectAsStateWithLifecycle()
+    val video by vm.video.collectAsStateWithLifecycle(VideoSettings())
+    val capture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val data = it.data
+        if (it.resultCode == Activity.RESULT_OK && data != null) {
+            RecordingService.start(context, it.resultCode, data, video)
+        } else {
+            Recorder.state.value = Recorder.state.value.copy(message = "Захват экрана отклонён")
+        }
+    }
+    fun ask() = capture.launch(
+        context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(),
+    )
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        ask()
+    }
+    val time = "%02d:%02d".format(state.seconds / 60, state.seconds % 60)
+    Text("Статус: ${state.status}  $time")
+    if (state.message.isNotEmpty()) Text(state.message)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (state.status == Status.IDLE) {
+            Button(onClick = {
+                if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                else ask()
+            }) { Text("Начать запись") }
+        } else {
+            OutlinedButton(
+                onClick = { context.startService(RecordingService.command(context, RecordingService.PAUSE)) },
+                enabled = state.status != Status.SAVING,
+            ) { Text(if (state.status == Status.PAUSED) "Продолжить" else "Пауза") }
+            Button(
+                onClick = { context.startService(RecordingService.command(context, RecordingService.STOP)) },
+                enabled = state.status != Status.SAVING,
+            ) { Text("Остановить") }
+        }
+    }
+}
