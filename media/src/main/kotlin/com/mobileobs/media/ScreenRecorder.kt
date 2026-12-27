@@ -8,6 +8,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.projection.MediaProjection
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +18,8 @@ import android.view.Surface
 import com.mobileobs.domain.PauseClock
 import com.mobileobs.domain.VideoSettings
 import com.mobileobs.domain.scaledSize
+import com.mobileobs.domain.canvasSize
+import com.mobileobs.domain.contentSize
 import kotlinx.coroutines.flow.MutableStateFlow
 
 enum class Status { IDLE, RECORDING, PAUSED, SAVING }
@@ -44,6 +47,8 @@ internal class ScreenRecorder(
     private var mp4: Mp4Output? = null
     private var sessionClock = PauseClock(0)
     private var audio: AudioEngine? = null
+    /** Размер того, что захватывается: экран или окно приложения. */
+    @Volatile private var source = 0 to 0
 
     private class Encoder(val codec: MediaCodec, val surface: Surface, val w: Int, val h: Int, val fps: Int) {
         var format: MediaFormat? = null
@@ -54,8 +59,12 @@ internal class ScreenRecorder(
         var openedAt = System.nanoTime() / 1000
     }
 
+    private val direct = SceneBus.directCapture.value
+
     private fun open(metrics: DisplayMetrics, v: VideoSettings, gop: Int, mime: String, cbr: Boolean = false): Encoder {
-        val (w, h) = scaledSize(metrics.widthPixels, metrics.heightPixels, v.height)
+        // Прямой режим, как в 0.2.0: размер по экрану, без холста
+        val (w, h) = if (direct) scaledSize(source.first, source.second, v.height)
+        else canvasSize(v.height, SceneBus.output.value.orientation, source.first, source.second)
         val info = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
             .filter { c -> c.isEncoder && c.supportedTypes.any { it.equals(mime, true) } }
             .sortedByDescending { it.isHardwareAccelerated }
@@ -89,6 +98,13 @@ internal class ScreenRecorder(
         }
     }
 
+    private fun screenSizeNow(): Pair<Int, Int> {
+        val real = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(real)
+        return real.widthPixels to real.heightPixels
+    }
+
     private fun keyFrame(e: Encoder) =
         e.codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
 
@@ -98,7 +114,7 @@ internal class ScreenRecorder(
             val index = e.codec.dequeueOutputBuffer(info, 0)
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 e.format = e.codec.outputFormat
-                if (stream) { Streamer.videoFormat(e.codec.outputFormat); continue }
+                if (stream) { Streamer.videoFormat(e.codec.outputFormat, e.w, e.h); continue }
                 return // кадры ждут в кодере, пока не запущен MediaMuxer
             }
             if (index < 0) return
@@ -110,6 +126,7 @@ internal class ScreenRecorder(
                 clock.map(info.presentationTimeUs + offset)?.let {
                     info.presentationTimeUs = it
                     val data = e.codec.getOutputBuffer(index)!!
+                    e.frames++
                     if (stream) Streamer.video(data, info) else record { mp4?.write(true, data, info) }
                 }
             }
@@ -131,8 +148,8 @@ internal class ScreenRecorder(
         }
     }
 
-    private fun close(e: Encoder, gl: Compositor) {
-        gl.forget(e.surface)
+    private fun close(e: Encoder, gl: Compositor?) {
+        gl?.forget(e.surface)
         runCatching { e.codec.stop() }
         e.codec.release()
         e.surface.release()
@@ -159,6 +176,7 @@ internal class ScreenRecorder(
         var display: VirtualDisplay? = null
         var rec: Encoder? = null
         var live: Encoder? = null
+        var directTarget: Encoder? = null
         var failure: String? = null
         val callback = object : MediaProjection.Callback() {
             override fun onStop() { stopRequested = true }
@@ -166,9 +184,7 @@ internal class ScreenRecorder(
                 SceneBus.captureVisible.value = isVisible
             }
             override fun onCapturedContentResize(width: Int, height: Int) {
-                val (cw, ch) = scaledSize(width, height, maxOf(rec?.h?.coerceAtMost(rec?.w ?: 0) ?: 0, live?.h?.coerceAtMost(live?.w ?: 0) ?: 0, 480))
-                SceneBus.screenSize.value = cw to ch
-                display?.resize(cw, ch, context.resources.displayMetrics.densityDpi)
+                if (width > 0 && height > 0) source = width to height
             }
         }
         try {
@@ -177,6 +193,7 @@ internal class ScreenRecorder(
             @Suppress("DEPRECATION")
             context.getSystemService(DisplayManager::class.java)
                 .getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(metrics)
+            source = screenSizeNow()
             SceneBus.captureVisible.value = true
             SceneBus.lastFrame = null
             val startUs = System.nanoTime() / 1000
@@ -185,7 +202,8 @@ internal class ScreenRecorder(
             var audioTried = false
             var wasStreaming = false
             var liveFailed = false
-            var displaySize = 0 to 0
+            var captureSize = 0 to 0
+            var checked = 0L
             var wasPaused = false
             var second = startUs
             while (!stopRequested) {
@@ -198,40 +216,63 @@ internal class ScreenRecorder(
                 if (!streaming) liveFailed = false
                 // MediaProjection -> VirtualDisplay -> Compositor -> Surface кодера
                 fun attach(e: Encoder) {
+                    if (direct) return
                     val g = gl
                     if (g == null) gl = Compositor(context, e.surface, e.w, e.h)
                     else g.target(e.surface, e.w, e.h)
                 }
                 if (recordWanted && rec == null) try {
+                    check(!direct || live == null) { "прямой захват поддерживает только один выход" }
                     rec = open(metrics, Recorder.settings, 2, if (Recorder.hevc) "video/hevc" else MIME).also { attach(it) }
                 } catch (e: Exception) {
                     finishRecording("Кодер записи: ${e.message}")
                 }
                 if (!recordWanted) rec?.let {
-                    flush(it, clock, false); finishRecording(null); gl?.let { g -> close(it, g) }; rec = null
+                    flush(it, clock, false); finishRecording(null)
+                    if (directTarget === it) { display?.surface = null; directTarget = null }
+                    close(it, gl); rec = null
                 }
                 if (streaming && live == null && !liveFailed) try {
                     val q = Streamer.quality
+                    check(!direct || rec == null) { "прямой захват поддерживает только один выход: запись или эфир" }
                     live = open(metrics, q.video, q.gop, MIME, cbr = true).also { attach(it) }
                 } catch (e: Exception) {
                     liveFailed = true
                     Streamer.fail("Кодер стрима: ${e.message}")
                 }
-                if (!streaming) live?.let { gl?.let { g -> close(it, g) }; live = null; Streamer.clearVideo() }
-                val compositor = gl ?: continue
-
+                if (!streaming) live?.let {
+                    if (directTarget === it) { display?.surface = null; directTarget = null }
+                    close(it, gl); live = null; Streamer.clearVideo()
+                }
+                // Android до 14 не сообщает о повороте, поэтому проверяем сами
+                if (Build.VERSION.SDK_INT < 34 && now - checked > 500_000) {
+                    checked = now
+                    source = screenSizeNow()
+                }
                 val largest = listOfNotNull(rec, live).maxByOrNull { it.w * it.h } ?: continue
+                val wanted = if (direct) largest.w to largest.h
+                else contentSize(largest.w, largest.h, source.first, source.second)
                 if (display == null) {
-                    displaySize = largest.w to largest.h
-                    SceneBus.screenSize.value = displaySize
+                    captureSize = wanted
+                    SceneBus.screenSize.value = wanted
+                    gl?.sourceSize(wanted.first, wanted.second)
+                    directTarget = if (direct) largest else null
                     display = projection.createVirtualDisplay(
-                        "MobileOBS", largest.w, largest.h, metrics.densityDpi,
-                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, compositor.screen, null, null,
+                        "MobileOBS", wanted.first, wanted.second, metrics.densityDpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                        if (direct) largest.surface else gl!!.screen, null, null,
                     )
-                } else if (largest.w * largest.h > displaySize.first * displaySize.second) {
-                    displaySize = largest.w to largest.h
-                    SceneBus.screenSize.value = displaySize
-                    display?.resize(largest.w, largest.h, metrics.densityDpi)
+                } else if (direct) {
+                    if (directTarget !== largest) {
+                        display?.resize(wanted.first, wanted.second, metrics.densityDpi)
+                        display?.surface = largest.surface
+                        directTarget = largest
+                    }
+                } else if (wanted != captureSize) {
+                    captureSize = wanted
+                    SceneBus.screenSize.value = wanted
+                    gl?.sourceSize(wanted.first, wanted.second)
+                    display?.resize(wanted.first, wanted.second, metrics.densityDpi)
                 }
                 // Как раньше: звук только если включён; стриму нужна дорожка (без разрешения тихая)
                 if (audio == null && !audioTried && (AudioEngine.wanted(context) || streaming)) {
@@ -269,15 +310,23 @@ internal class ScreenRecorder(
                 val due = listOfNotNull(rec, live).filter {
                     now >= it.next && !(it === rec && it.format != null && mp4 == null)
                 }
-                if (due.isNotEmpty()) {
-                    due.forEach {
-                        compositor.target(it.surface, it.w, it.h)
-                        compositor.draw()
-                        it.next = maxOf(it.next + 1_000_000L / it.fps, now)
-                        it.frames++
+                val compositor = gl
+                if (compositor != null) due.forEach {
+                    compositor.target(it.surface, it.w, it.h)
+                    compositor.draw()
+                    it.next = maxOf(it.next + 1_000_000L / it.fps, now)
+                }
+                // Ошибка кодера записи не должна останавливать эфир
+                rec?.let {
+                    try {
+                        if (it.format == null || mp4 != null) drain(it, clock, false)
+                    } catch (e: Exception) {
+                        finishRecording("Ошибка кодера записи: ${e.message}")
+                        if (directTarget === it) { display?.surface = null; directTarget = null }
+                        close(it, gl)
+                        rec = null
                     }
                 }
-                rec?.let { if (it.format == null || mp4 != null) drain(it, clock, false) }
                 // Ошибка эфира не должна останавливать запись
                 live?.let {
                     try {
@@ -285,13 +334,24 @@ internal class ScreenRecorder(
                     } catch (e: Exception) {
                         liveFailed = true
                         Streamer.fail("Ошибка стрима: ${e.message}")
-                        close(it, compositor)
+                        if (directTarget === it) { display?.surface = null; directTarget = null }
+                        close(it, gl)
                         live = null
                         Streamer.clearVideo()
                     }
                 }
                 if (now - second >= 1_000_000) {
-                    live?.let { Streamer.fps(it.frames); it.frames = 0 }
+                    live?.let { Streamer.fps(it.frames) }
+                    listOfNotNull(rec, live).forEach { it.frames = 0 }
+                    val count = gl?.screenFrames ?: 0L
+                    val size = "${captureSize.first}×${captureSize.second}"
+                    SceneBus.captureInfo.value = when {
+                        direct -> "Прямой захват $size"
+                        count > 0 -> "Захват $size, получено кадров экрана: $count"
+                        now - startUs > 5_000_000 -> "Android не передаёт кадры экрана ($size). " +
+                            "Перезапустите захват или включите прямой режим."
+                        else -> "Ждём первый кадр экрана…"
+                    }
                     second = now
                 }
                 Thread.sleep(3)
@@ -305,13 +365,14 @@ internal class ScreenRecorder(
             runCatching { audio?.release() }
             finishRecording(null)
             Streamer.sessionEnded()
-            gl?.let { g ->
-                rec?.let { close(it, g) }
-                live?.let { close(it, g) }
-                runCatching { g.release() }
-            }
+            // В прямом режиме композитора нет, но кодеры всё равно нужно освободить
+            rec?.let { runCatching { close(it, gl) } }
+            live?.let { runCatching { close(it, gl) } }
+            runCatching { gl?.release() }
             runCatching { projection.unregisterCallback(callback) }
             runCatching { projection.stop() }
+            SceneBus.screenSize.value = 0 to 0
+            SceneBus.captureInfo.value = ""
             failure?.let { Recorder.state.value = RecordingState(message = "Ошибка захвата: $it") }
             onFinished()
         }
