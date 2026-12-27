@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -34,7 +35,7 @@ import kotlin.math.*
 fun SceneEditor(vm: StudioViewModel) {
     val scenes by vm.scenes.collectAsStateWithLifecycle(emptyList())
     val active by vm.activeId.collectAsStateWithLifecycle(null)
-    var selected by remember { mutableStateOf<Long?>(null) }
+    var selected by rememberSaveable { mutableStateOf<Long?>(null) }
     var manage by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -48,8 +49,8 @@ fun SceneEditor(vm: StudioViewModel) {
                 }
             }
             if (maxWidth > maxHeight) Row {
-                Stage(vm, selected, Modifier.weight(2f).fillMaxHeight()) { selected = it }
-                panel(Modifier.weight(1f))
+                Stage(vm, selected, Modifier.weight(1f).fillMaxHeight()) { selected = it }
+                panel(Modifier.width(if (this@BoxWithConstraints.maxWidth >= 840.dp) 360.dp else this@BoxWithConstraints.maxWidth * 0.4f))
             } else Column {
                 Stage(vm, selected, Modifier.weight(3f).fillMaxWidth()) { selected = it }
                 panel(Modifier.weight(2f).fillMaxWidth())
@@ -160,10 +161,20 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
                     val cw = this.size.width.toFloat()
                     val ch = this.size.height.toFloat()
                     fun local(l: Layer, p: Offset) = rotate(p - l.center(cw, ch), -l.rotation)
+                    fun hit(x: Layer): Boolean {
+                        val half = x.drawn(cw, ch, SceneBus.sizes.value[x.id]) / 2f
+                        val p = local(x, down.position)
+                        if (x.type == LayerType.CAMERA && x.shape == 3) {
+                            return (p.x / half.x).pow(2) + (p.y / half.y).pow(2) <= 1f
+                        }
+                        return abs(p.x) <= half.x && abs(p.y) <= half.y
+                    }
+                    val top = latest.lastOrNull { it.visible && hit(it) }
                     var layer = latest.find { it.id == current && it.visible }
                     var mode = Mode.NONE
                     var handle = 0 to 0
-                    layer?.takeIf { !it.locked }?.let { l ->
+                    // Заблокированный слой сверху не пропускает касание к маркерам нижнего
+                    layer?.takeIf { !it.locked && !(top?.locked == true && latest.indexOf(top) > latest.indexOf(it)) }?.let { l ->
                         val half = l.drawn(cw, ch, sizes[l.id]) / 2f
                         val p = local(l, down.position)
                         if ((p - Offset(0f, -half.y - touch * 1.5f)).getDistance() < touch) mode = Mode.ROTATE
@@ -176,13 +187,9 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
                         }
                     }
                     if (mode == Mode.NONE) {
-                        layer = latest.lastOrNull { l ->
-                            val half = l.drawn(cw, ch, SceneBus.sizes.value[l.id]) / 2f
-                            val p = local(l, down.position)
-                            l.visible && abs(p.x) <= half.x && abs(p.y) <= half.y
-                        }
+                        layer = top
                         pick(layer?.id)
-                        if (layer != null) mode = Mode.MOVE
+                        if (layer?.locked == false) mode = Mode.MOVE
                     }
                     var l = layer ?: return@awaitEachGesture
                     var raw = l // положение без привязки, чтобы объект не «залипал»
@@ -248,6 +255,9 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
                     drawCircle(Color.Cyan, 9.dp.toPx(), knob)
                 }
             }
+        }
+        shown.find { it.id == selected && it.locked }?.let {
+            Text("🔒 ${it.name}: заблокирован", Modifier.align(Alignment.TopStart), color = Color.Yellow)
         }
         if (moveStage) Box(Modifier.matchParentSize().pointerInput(Unit) {
             detectTransformGestures { _, pan, z, _ ->

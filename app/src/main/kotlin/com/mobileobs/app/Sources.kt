@@ -103,8 +103,9 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
         } }
     }
     val l = layers.find { it.id == selected } ?: return
-    if (l.locked) return
     fun save(n: Layer) { vm.saveLayer(n) }
+    Section("Трансформация") { TransformPanel(l, ::save) }
+    if (l.locked) return
     if (l.type == LayerType.SCREEN && l.content.isNotEmpty()) Section("Приложение") {
         val open by SceneBus.gateOpen.collectAsStateWithLifecycle()
         Text("Захватывается весь экран, в сцену попадает только ${l.name}.")
@@ -169,10 +170,6 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
     }
     Section("Вид") {
         val frame by SceneBus.frameSize.collectAsStateWithLifecycle()
-        FilterChip(l.lockAspect, { save(l.copy(lockAspect = !l.lockAspect)) }, { Text("🔗 Сохранять пропорции") })
-        fun resize(w: Float, h: Float) = save(l.transformed(w = w, h = h))
-        Property("Ширина", l.w, 0.05f..2f) { resize(it, if (l.lockAspect) l.h * it / l.w else l.h) }
-        Property("Высота", l.h, 0.05f..2f) { resize(if (l.lockAspect) l.w * it / l.h else l.w, it) }
         TextButton({
             val src = sizes[l.id]
             val media = l.type == LayerType.IMAGE || l.type == LayerType.SCREEN || l.type == LayerType.BANNER
@@ -186,7 +183,6 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
                 cropL = 0f, cropT = 0f, cropR = 0f, cropB = 0f))
         }) { Text("Сбросить размер") }
         TextButton({ save(l.copy(x = 0f, y = 0f, w = 1f, h = 1f, rotation = 0f)) }) { Text("На всю сцену") }
-        Property("Непрозрачность", l.alpha, 0f..1f) { save(l.copy(alpha = it)) }
         if (l.type == LayerType.IMAGE || l.type == LayerType.BANNER) {
             FilterChip(l.chroma, { save(l.copy(chroma = !l.chroma)) }, { Text("Хромакей") })
             if (l.chroma) {
@@ -198,7 +194,7 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
 }
 
 @Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
     var open by remember { mutableStateOf(true) }
     ElevatedCard(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Text("${if (open) "▾" else "▸"} $title", Modifier.fillMaxWidth().clickable { open = !open }.padding(14.dp),

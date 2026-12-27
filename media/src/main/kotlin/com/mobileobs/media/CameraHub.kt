@@ -38,9 +38,25 @@ object CameraHub {
         }
     }.getOrDefault(emptyList())
 
-    fun want(c: Context, id: String?) {
-        if (id == wanted) return
+    /** Разрешения (до 1080p) и FPS, которые заявляет камера. */
+    fun modes(context: Context, id: String): Pair<List<android.util.Size>, List<Int>> = runCatching {
+        val info = context.getSystemService(CameraManager::class.java).getCameraCharacteristics(id)
+        val sizes = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
+            .getOutputSizes(android.graphics.SurfaceTexture::class.java)
+            .filter { it.width <= 1920 && it.height <= 1080 }.sortedByDescending { it.width * it.height }
+        val rates = info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)!!
+            .map { it.upper }.distinct().sorted()
+        sizes to rates
+    }.getOrDefault(emptyList<android.util.Size>() to emptyList())
+
+    fun refresh() { handler.post { restart() } }
+
+    @Volatile private var fps = 0
+
+    fun want(c: Context, id: String?, rate: Int) {
+        if (id == wanted && rate == fps) return
         wanted = id
+        fps = rate
         handler.post { context = c.applicationContext; restart() }
     }
 
@@ -101,6 +117,10 @@ object CameraHub {
                 runCatching {
                     val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
                     targets.forEach { request.addTarget(it) }
+                    context?.getSystemService(CameraManager::class.java)?.getCameraCharacteristics(id)
+                        ?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                        ?.filter { it.upper == fps }?.maxByOrNull { it.lower }
+                        ?.let { request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
                     session.setRepeatingRequest(request.build(), null, handler)
                     openId = id
                 }.onFailure { fail(gen, "Камера: ${it.message}") }

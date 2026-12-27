@@ -40,11 +40,19 @@ fun CameraProps(l: Layer, save: (Layer) -> Unit) {
     chips(CameraHub.cameras(context).map { (id, name) -> (l.content == id) to (name to l.copy(content = id)) })
     chips(listOf("Прямоуг.", "Скруглён.", "Квадрат", "Круг").mapIndexed { i, n -> (l.shape == i) to (n to l.copy(shape = i)) })
     chips(listOf(
-        l.fill to ("Заполнить" to l.copy(fill = !l.fill)),
+        !l.fill to ("Fit" to l.copy(fill = false, scale = 0)),
+        (l.fill && l.scale != 2) to ("Fill" to l.copy(fill = true, scale = 1)),
+        (l.scale == 2) to ("Stretch" to l.copy(fill = true, scale = 2)),
         l.mirrorPreview to ("Зеркало: превью" to l.copy(mirrorPreview = !l.mirrorPreview)),
         l.mirrorRecord to ("Зеркало: запись" to l.copy(mirrorRecord = !l.mirrorRecord)),
         (l.turn != 0) to ("Кадр ${l.turn * 90}°" to l.copy(turn = (l.turn + 1) % 4)),
     ))
+    val (sizes, rates) = remember(l.content) { CameraHub.modes(context, l.content) }
+    Text("Разрешение")
+    chips(sizes.map { (l.camW == it.width && l.camH == it.height) to
+        ("${it.width}×${it.height}" to l.copy(camW = it.width, camH = it.height)) })
+    Text("FPS")
+    chips((listOf(0) + rates).map { (l.fps == it) to ((if (it == 0) "Авто" else "$it") to l.copy(fps = it)) })
     if (l.shape == 1) {
         Text("Скругление")
         Slider(l.radius, { save(l.copy(radius = it)) }, valueRange = 0f..0.5f)
