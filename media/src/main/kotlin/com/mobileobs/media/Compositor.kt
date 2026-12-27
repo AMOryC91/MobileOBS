@@ -306,7 +306,8 @@ internal class Compositor(private val context: Context, target: Surface, private
         cameraActive(true)
         cameraTexture.updateTexImage()
         cameraTexture.getTransformMatrix(cameraMatrix)
-        CameraHub.want(context, layers.lastOrNull { it.type == LayerType.CAMERA && it.visible }?.content)
+        val activeCamera = layers.lastOrNull { it.type == LayerType.CAMERA && it.visible }
+        CameraHub.want(context, activeCamera?.content, activeCamera?.fps ?: 0)
         for (layer in layers) {
             if (layer.type == LayerType.SCREEN) {
                 if (preview && SceneBus.sizes.value[layer.id] != source) SceneBus.sizes.value += layer.id to source
