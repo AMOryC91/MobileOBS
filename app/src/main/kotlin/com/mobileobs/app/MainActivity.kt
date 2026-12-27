@@ -9,7 +9,12 @@ import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.HiltAndroidApp
 
 @HiltAndroidApp
-class ObsApp : Application()
+class ObsApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        loadOutput(this)
+    }
+}
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {

@@ -6,7 +6,8 @@ import android.view.Surface
 import android.view.TextureView
 
 /** Предпросмотр тем же Compositor, что и запись. Экран заменён заглушкой (иначе рекурсия). */
-class ScenePreviewView(context: Context, private val w: Int, private val h: Int) :
+class ScenePreviewView(context: Context, private val w: Int, private val h: Int,
+    private val composed: Boolean = false) :
     TextureView(context), TextureView.SurfaceTextureListener {
     @Volatile private var running = false
     private var thread: Thread? = null
@@ -20,7 +21,7 @@ class ScenePreviewView(context: Context, private val w: Int, private val h: Int)
         thread = Thread {
             var gl: Compositor? = null
             runCatching {
-                gl = Compositor(context.applicationContext, surface, w, h, preview = true)
+                gl = Compositor(context.applicationContext, surface, w, h, preview = true, composed = composed)
                 while (running) {
                     SceneBus.previewShown = windowVisibility == VISIBLE
                     if (windowVisibility == VISIBLE) gl?.draw() else gl?.cameraActive(false)
