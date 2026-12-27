@@ -22,7 +22,7 @@ import com.mobileobs.domain.VideoSettings
 
 private val sections = listOf(
     "Studio", "Scenes", "Sources", "Audio Mixer",
-    "Recording", "Streaming", "Settings", "Diagnostics",
+    "Recording", "Streaming", "Video Output", "Settings", "Diagnostics",
 )
 
 @Composable
@@ -67,6 +67,7 @@ private fun Screen(route: String, vm: StudioViewModel) {
             "Studio" -> Studio(vm)
             "Recording" -> RecordingPanel(vm)
             "Streaming" -> StreamPanel(vm)
+            "Video Output" -> OutputPanel(vm)
             "Audio Mixer" -> AudioMixer()
             "Settings" -> Settings(vm)
             "Diagnostics" -> {

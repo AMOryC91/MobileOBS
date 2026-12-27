@@ -18,10 +18,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobileobs.media.Recorder
 import com.mobileobs.media.RecordingService
 import com.mobileobs.domain.VideoSettings
-import com.mobileobs.domain.scaledSize
-import com.mobileobs.media.ScenePreviewView
+import com.mobileobs.domain.canvasSize
+import com.mobileobs.media.SceneBus
 import com.mobileobs.media.StreamQuality
-import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -128,11 +127,7 @@ fun StreamPanel(vm: StudioViewModel) {
     }
 
     val preview: @Composable () -> Unit = {
-        val metrics = context.resources.displayMetrics
-        val (w, h) = scaledSize(metrics.widthPixels, metrics.heightPixels, 720)
-        key(w, h) {
-            AndroidView({ ScenePreviewView(it, w, h) }, Modifier.heightIn(max = 420.dp).aspectRatio(w.toFloat() / h))
-        }
+        OutputPreview(p.height)
     }
 
     val settings: @Composable () -> Unit = {
@@ -144,6 +139,7 @@ fun StreamPanel(vm: StudioViewModel) {
             label = { Text("Название профиля") }, singleLine = true)
         OutlinedTextField(p.url, { p = p.copy(url = it) }, Modifier.fillMaxWidth(),
             label = { Text("Server URL (rtmp:// или rtmps://)") }, singleLine = true)
+        if (custom) Text("Telegram: «Начать трансляцию» → «Другое приложение», скопируйте сюда Server URL и Stream Key.")
         OutlinedTextField(p.key, { p = p.copy(key = it) }, Modifier.fillMaxWidth(),
             label = { Text("Stream Key") }, singleLine = true,
             visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -179,11 +175,11 @@ fun StreamPanel(vm: StudioViewModel) {
             "Medium" to p.copy(height = 720, fps = 30, kbps = 3000),
             "High" to p.copy(height = 1080, fps = 30, kbps = 6000)), p) { p = it }
         val metrics = context.resources.displayMetrics
-        val heights = remember(p.fps) {
-            val short = minOf(metrics.widthPixels, metrics.heightPixels)
+        val output by SceneBus.output.collectAsStateWithLifecycle()
+        val heights = remember(p.fps, output.orientation) {
             listOf(480, 720, 1080, 1440, 2160).filter {
-                val (w, h) = scaledSize(metrics.widthPixels, metrics.heightPixels, it)
-                (it <= 720 || it <= short) && avcSupports(w, h, p.fps)
+                val (w, h) = canvasSize(it, output.orientation, metrics.widthPixels, metrics.heightPixels)
+                avcSupports(w, h, p.fps)
             }
         }
         Chips(heights.map { "${it}p" to p.copy(height = it) }, p) { p = it }
@@ -191,6 +187,8 @@ fun StreamPanel(vm: StudioViewModel) {
         Text("Bitrate: ${p.kbps} кбит/с")
         Slider(p.kbps.toFloat(), { p = p.copy(kbps = it.toInt()) }, valueRange = 500f..20000f)
         Chips(listOf(1, 2, 4).map { "Keyframe $it с" to p.copy(gop = it) }, p) { p = it }
+
+        OutputControls()
 
         AudioSources()
         Chips(listOf(96, 128, 192).map { "AAC $it" to p.copy(audio = it) }, p) { p = it }
