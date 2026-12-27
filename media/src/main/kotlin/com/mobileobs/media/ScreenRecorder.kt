@@ -54,7 +54,7 @@ internal class ScreenRecorder(
         var openedAt = System.nanoTime() / 1000
     }
 
-    private fun open(metrics: DisplayMetrics, v: VideoSettings, gop: Int, mime: String): Encoder {
+    private fun open(metrics: DisplayMetrics, v: VideoSettings, gop: Int, mime: String, cbr: Boolean = false): Encoder {
         val (w, h) = scaledSize(metrics.widthPixels, metrics.heightPixels, v.height)
         val info = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
             .filter { c -> c.isEncoder && c.supportedTypes.any { it.equals(mime, true) } }
@@ -71,6 +71,11 @@ internal class ScreenRecorder(
             setInteger(MediaFormat.KEY_FRAME_RATE, v.fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, gop)
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
+            // Для эфира нужен ровный поток, если энкодер это умеет
+            val mode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+            if (cbr && info.getCapabilitiesForType(mime).encoderCapabilities?.isBitrateModeSupported(mode) == true) {
+                setInteger(MediaFormat.KEY_BITRATE_MODE, mode)
+            }
         }
         val codec = MediaCodec.createByCodecName(info.name)
         try {
@@ -178,6 +183,8 @@ internal class ScreenRecorder(
             val clock = PauseClock(startUs)
             sessionClock = clock
             var audioTried = false
+            var wasStreaming = false
+            var liveFailed = false
             var displaySize = 0 to 0
             var wasPaused = false
             var second = startUs
@@ -185,6 +192,10 @@ internal class ScreenRecorder(
                 val now = System.nanoTime() / 1000
                 val streaming = Streamer.state.value.active
                 if (!recordWanted && !streaming) break
+                // Новый эфир: ещё раз пробуем аудиокодер, если раньше он не создался
+                if (streaming && !wasStreaming && audio == null) audioTried = false
+                wasStreaming = streaming
+                if (!streaming) liveFailed = false
                 // MediaProjection -> VirtualDisplay -> Compositor -> Surface кодера
                 fun attach(e: Encoder) {
                     val g = gl
@@ -199,11 +210,12 @@ internal class ScreenRecorder(
                 if (!recordWanted) rec?.let {
                     flush(it, clock, false); finishRecording(null); gl?.let { g -> close(it, g) }; rec = null
                 }
-                if (streaming && live == null) try {
+                if (streaming && live == null && !liveFailed) try {
                     val q = Streamer.quality
-                    live = open(metrics, q.video, q.gop, MIME).also { attach(it) }
+                    live = open(metrics, q.video, q.gop, MIME, cbr = true).also { attach(it) }
                 } catch (e: Exception) {
-                    Streamer.stop("Кодер стрима: ${e.message}")
+                    liveFailed = true
+                    Streamer.fail("Кодер стрима: ${e.message}")
                 }
                 if (!streaming) live?.let { gl?.let { g -> close(it, g) }; live = null; Streamer.clearVideo() }
                 val compositor = gl ?: continue
@@ -266,7 +278,18 @@ internal class ScreenRecorder(
                     }
                 }
                 rec?.let { if (it.format == null || mp4 != null) drain(it, clock, false) }
-                live?.let { drain(it, clock, true) }
+                // Ошибка эфира не должна останавливать запись
+                live?.let {
+                    try {
+                        drain(it, clock, true)
+                    } catch (e: Exception) {
+                        liveFailed = true
+                        Streamer.fail("Ошибка стрима: ${e.message}")
+                        close(it, compositor)
+                        live = null
+                        Streamer.clearVideo()
+                    }
+                }
                 if (now - second >= 1_000_000) {
                     live?.let { Streamer.fps(it.frames); it.frames = 0 }
                     second = now
@@ -276,6 +299,7 @@ internal class ScreenRecorder(
         } catch (e: Exception) {
             failure = e.message ?: e.javaClass.simpleName
         } finally {
+            RecordingService.finishing.value = true
             runCatching { display?.release() }
             rec?.let { flush(it, sessionClock, false) }
             runCatching { audio?.release() }

@@ -66,6 +66,7 @@ private fun Screen(route: String, vm: StudioViewModel) {
         when (route) {
             "Studio" -> Studio(vm)
             "Recording" -> RecordingPanel(vm)
+            "Streaming" -> StreamPanel(vm)
             "Audio Mixer" -> AudioMixer()
             "Settings" -> Settings(vm)
             "Diagnostics" -> {

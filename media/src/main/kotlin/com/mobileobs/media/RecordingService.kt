@@ -26,6 +26,7 @@ class RecordingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             START -> if (recorder == null) start(intent)
+                else if (intent.getBooleanExtra("record", false)) recorder?.recordWanted = true
             RECORD -> recorder?.recordWanted = true
             PAUSE -> recorder?.let { it.paused = !it.paused }
             STOP -> recorder?.recordWanted = false
@@ -73,6 +74,7 @@ class RecordingService : Service() {
                 Handler(Looper.getMainLooper()).post {
                     recorder = null
                     running.value = false
+                    finishing.value = false
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
@@ -104,6 +106,8 @@ class RecordingService : Service() {
         const val RECORD = "record"
         const val STOP_STREAM = "stopStream"
         val running = kotlinx.coroutines.flow.MutableStateFlow(false)
+        /** Захват закрывается: новый запуск пока невозможен. */
+        val finishing = kotlinx.coroutines.flow.MutableStateFlow(false)
 
         fun command(context: Context, action: String): Intent =
             Intent(context, RecordingService::class.java).setAction(action)

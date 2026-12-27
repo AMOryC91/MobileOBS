@@ -32,6 +32,12 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.delay
+import android.os.SystemClock
+import androidx.compose.ui.Alignment
+import com.mobileobs.domain.checkRtmp
+import com.mobileobs.media.Mixer
+import com.mobileobs.media.StreamState
+import com.mobileobs.media.avcSupports
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -82,99 +88,173 @@ private const val TWITCH = "rtmp://live.twitch.tv/app"
 
 @Composable
 fun StreamPanel(vm: StudioViewModel) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val preview: @Composable (Modifier) -> Unit = { m ->
-            Column(m) {
-                val metrics = LocalContext.current.resources.displayMetrics
-                val (w, h) = scaledSize(metrics.widthPixels, metrics.heightPixels, 720)
-                key(w, h) {
-                    AndroidView({ ScenePreviewView(it, w, h) }, Modifier.heightIn(max = 420.dp).aspectRatio(w.toFloat() / h))
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("stream", 0) }
+    var profiles by remember { mutableStateOf(load(context)) }
+    var p by remember {
+        mutableStateOf(
+            profiles.firstOrNull { it.name == prefs.getString("last", null) }
+                ?: profiles.firstOrNull() ?: Profile("YouTube", YOUTUBE, "", 5, 5),
+        )
+    }
+    var visible by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    val state by Streamer.state.collectAsStateWithLifecycle()
+    val running by RecordingService.running.collectAsStateWithLifecycle()
+    val finishing by RecordingService.finishing.collectAsStateWithLifecycle()
+    val capture = rememberCapture(VideoSettings(p.height, p.fps, p.kbps), false, p.audio, p.gop) {
+        Streamer.stop("Захват экрана отклонён")
+    }
+    val custom = p.url != YOUTUBE && p.url != TWITCH
+
+    val controls: @Composable () -> Unit = {
+        Button(
+            onClick = {
+                if (state.active) Streamer.stop() else {
+                    visible = false // ключ не должен попасть в эфир
+                    prefs.edit().putString("last", p.name).apply()
+                    Streamer.quality = StreamQuality(VideoSettings(p.height, p.fps, p.kbps), p.gop)
+                    Streamer.start(p.url, p.key, p.retries, p.delay)
+                    if (!running && Streamer.state.value.active) capture()
                 }
-                    }
+            },
+            modifier = Modifier.fillMaxWidth().height(64.dp),
+            enabled = state.active || (!finishing && p.url.isNotBlank() && (custom || p.key.isNotBlank())),
+            colors = if (state.active) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+            else ButtonDefaults.buttonColors(),
+        ) { Text(if (state.active) "Stop Streaming" else "Start Streaming", style = MaterialTheme.typography.titleLarge) }
+        Statistics(state)
+        RecordingPanel(vm)
+    }
+
+    val preview: @Composable () -> Unit = {
+        val metrics = context.resources.displayMetrics
+        val (w, h) = scaledSize(metrics.widthPixels, metrics.heightPixels, 720)
+        key(w, h) {
+            AndroidView({ ScenePreviewView(it, w, h) }, Modifier.heightIn(max = 420.dp).aspectRatio(w.toFloat() / h))
         }
-        if (maxWidth >= 840.dp) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            preview(Modifier.weight(1f))
-            Column(Modifier.width(380.dp)) { StreamSettings(vm) }
-        } else Column {
-            preview(Modifier.fillMaxWidth())
-            StreamSettings(vm)
+    }
+
+    val settings: @Composable () -> Unit = {
+        Text("Профиль", style = MaterialTheme.typography.titleMedium)
+        Chips(profiles.map { it.name to it }, p) { p = it }
+        Chips(listOf("YouTube" to p.copy(url = YOUTUBE), "Twitch" to p.copy(url = TWITCH),
+            "Custom RTMP" to p.copy(url = if (custom) p.url else "")), p) { p = it }
+        OutlinedTextField(p.name, { p = p.copy(name = it) }, Modifier.fillMaxWidth(),
+            label = { Text("Название профиля") }, singleLine = true)
+        OutlinedTextField(p.url, { p = p.copy(url = it) }, Modifier.fillMaxWidth(),
+            label = { Text("Server URL (rtmp:// или rtmps://)") }, singleLine = true)
+        OutlinedTextField(p.key, { p = p.copy(key = it) }, Modifier.fillMaxWidth(),
+            label = { Text("Stream Key") }, singleLine = true,
+            visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = { TextButton({ visible = !visible }) { Text(if (visible) "Скрыть" else "Показать") } })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton({
+                message = runCatching {
+                    profiles = profiles.filter { it.name != p.name } + p
+                    store(context, profiles)
+                    prefs.edit().putString("last", p.name).apply()
+                    "Профиль сохранён"
+                }.getOrElse { "Не удалось сохранить: ${it.javaClass.simpleName}" }
+            }, enabled = p.name.isNotBlank()) { Text("Сохранить") }
+            TextButton({
+                runCatching { profiles = profiles.filter { it.name != p.name }; store(context, profiles) }
+                message = "Профиль удалён"
+            }) { Text("Удалить") }
         }
+        val scope = rememberCoroutineScope()
+        TextButton({
+            val address = p.url
+            message = "Проверяю сервер…"
+            scope.launch {
+                val error = withContext(Dispatchers.IO) { checkRtmp(address) }
+                message = if (error == null) "RTMP handshake успешен. Ключ и публикация не проверялись."
+                else "Проверка не пройдена: $error"
+            }
+        }) { Text("Проверить сервер") }
+        if (message.isNotEmpty()) Text(message)
+
+        Text("Видео (применяется при следующем старте)", style = MaterialTheme.typography.titleMedium)
+        Chips(listOf("Low" to p.copy(height = 480, fps = 30, kbps = 1500),
+            "Medium" to p.copy(height = 720, fps = 30, kbps = 3000),
+            "High" to p.copy(height = 1080, fps = 30, kbps = 6000)), p) { p = it }
+        val metrics = context.resources.displayMetrics
+        val heights = remember(p.fps) {
+            val short = minOf(metrics.widthPixels, metrics.heightPixels)
+            listOf(480, 720, 1080, 1440, 2160).filter {
+                val (w, h) = scaledSize(metrics.widthPixels, metrics.heightPixels, it)
+                (it <= 720 || it <= short) && avcSupports(w, h, p.fps)
+            }
+        }
+        Chips(heights.map { "${it}p" to p.copy(height = it) }, p) { p = it }
+        Chips(listOf(30, 60).map { "$it FPS" to p.copy(fps = it) }, p) { p = it }
+        Text("Bitrate: ${p.kbps} кбит/с")
+        Slider(p.kbps.toFloat(), { p = p.copy(kbps = it.toInt()) }, valueRange = 500f..20000f)
+        Chips(listOf(1, 2, 4).map { "Keyframe $it с" to p.copy(gop = it) }, p) { p = it }
+
+        AudioSources()
+        Chips(listOf(96, 128, 192).map { "AAC $it" to p.copy(audio = it) }, p) { p = it }
+        if (running) Text("Битрейт AAC меняется только после остановки всего захвата.")
+
+        Text("Переподключение: попыток ${p.retries}")
+        Slider(p.retries.toFloat(), { p = p.copy(retries = it.toInt()) }, valueRange = 0f..20f)
+        Text("Начальная пауза: ${p.delay} с (дальше растёт до 30 с)")
+        Slider(p.delay.toFloat(), { p = p.copy(delay = it.toInt()) }, valueRange = 2f..30f)
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 720.dp) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { preview(); controls() }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { settings() }
+        } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { controls(); preview(); settings() }
     }
 }
 
 @Composable
-private fun StreamSettings(vm: StudioViewModel) {
+private fun Chips(items: List<Pair<String, Profile>>, current: Profile, pick: (Profile) -> Unit) = Row(
+    Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
+) { items.forEach { (label, value) -> FilterChip(current == value, { pick(value) }, { Text(label) }) } }
+
+@Composable
+private fun Statistics(state: StreamState) {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) { while (true) { now = SystemClock.elapsedRealtime(); delay(1000) } }
+    Text(if (state.live) "● LIVE" else state.status, style = MaterialTheme.typography.titleLarge)
+    if (state.error.isNotEmpty()) Text(state.error, color = MaterialTheme.colorScheme.error)
+    if (!state.active) return
+    val seconds = if (state.since > 0) ((now - state.since) / 1000).coerceAtLeast(0) else 0
+    Text("Время: %02d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60))
+    if (state.info.isNotEmpty()) Text(state.info)
+    Text("Bitrate кодеров: ${state.encoderBps / 1000} кбит/с · FPS: ${state.fps}")
+    Text("Отправка в сеть: ${state.networkBps / 8000} КБ/с · всего ${state.bytes / 1_000_000} МБ")
+    Text("Потеряно кадров: видео ${state.droppedVideo}, аудио ${state.droppedAudio}")
+    val meters by Mixer.meters.collectAsStateWithLifecycle()
+    Text("AAC: ${state.audioPerSecond} пакетов/с\nСистемный звук: ${meters.systemState}\nМикрофон: ${meters.micState}")
+    OutlinedButton({ Streamer.reconnect() }) { Text("Переподключить") }
+}
+
+/** Те же настройки, что в Audio Mixer: они общие для записи и эфира. */
+@Composable
+private fun AudioSources() {
+    val s by Mixer.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var profiles by remember { mutableStateOf(load(context)) }
-    var p by remember { mutableStateOf(profiles.firstOrNull() ?: Profile("YouTube", YOUTUBE, "", 5, 5)) }
-    var visible by remember { mutableStateOf(false) }
-    val state by Streamer.state.collectAsStateWithLifecycle()
-    val recorder by Recorder.state.collectAsStateWithLifecycle()
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
-
-    @Composable fun chips(items: List<Pair<String, Profile>>) = Row(
-        Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) { items.forEach { (label, value) -> FilterChip(p == value, { p = value }, { Text(label) }) } }
-
-    val running by RecordingService.running.collectAsStateWithLifecycle()
-    val capture = rememberCapture(VideoSettings(p.height, p.fps, p.kbps), false, p.audio, p.gop) {
-        Streamer.stop("Захват экрана отклонён")
+    var hint by remember { mutableStateOf("") }
+    fun warn(on: Boolean) {
+        val granted = context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        hint = if (on && !granted) "Разрешение на звук запрашивается при запуске захвата. " +
+            "Если захват уже идёт, остановите его и запустите заново." else ""
     }
-
-    Column(Modifier.widthIn(max = 720.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(if (state.live) "🔴 LIVE ${(now - state.since).coerceAtLeast(0) / 1000} с" else state.status,
-            style = MaterialTheme.typography.titleLarge)
-        if (state.active) {
-            Text("${state.info}\nОтправка: ${state.bitrate / 1000} кбит/с · передано ${state.bytes / 1_000_000} МБ")
-            Text("FPS кодера: ${state.fps} · потерянные кадры: нет данных")
-        }
-        chips(profiles.map { it.name to it })
-        chips(listOf("YouTube" to p.copy(url = YOUTUBE), "Twitch" to p.copy(url = TWITCH), "Свой" to p.copy(url = "")))
-        OutlinedTextField(p.name, { p = p.copy(name = it) }, Modifier.fillMaxWidth(), label = { Text("Название профиля") })
-        OutlinedTextField(p.url, { p = p.copy(url = it) }, Modifier.fillMaxWidth(), label = { Text("Server URL") })
-        OutlinedTextField(p.key, { p = p.copy(key = it) }, Modifier.fillMaxWidth(), label = { Text("Stream Key") },
-            singleLine = true,
-            visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = { TextButton({ visible = !visible }) { Text(if (visible) "Скрыть" else "Показать") } })
-        Text("Попыток переподключения: ${p.retries}")
-        Slider(p.retries.toFloat(), { p = p.copy(retries = it.toInt()) }, valueRange = 0f..20f)
-        Text("Пауза между попытками: ${p.delay} с")
-        Slider(p.delay.toFloat(), { p = p.copy(delay = it.toInt()) }, valueRange = 2f..30f)
-        chips(listOf("Low" to p.copy(height = 480, fps = 30, kbps = 1500), "Medium" to p.copy(height = 720, fps = 30, kbps = 3000),
-            "High" to p.copy(height = 1080, fps = 30, kbps = 6000)))
-        chips(listOf(480, 720, 1080).map { "${it}p" to p.copy(height = it) } + listOf(30, 60).map { "$it FPS" to p.copy(fps = it) })
-        Text("H.264, ${p.kbps} кбит/с")
-        Slider(p.kbps.toFloat(), { p = p.copy(kbps = it.toInt()) }, valueRange = 500f..12000f)
-        chips(listOf(96, 128, 192).map { "AAC $it" to p.copy(audio = it) } + listOf(1, 2, 4).map { "GOP $it с" to p.copy(gop = it) })
-        val scope = rememberCoroutineScope()
-        var check by remember { mutableStateOf("") }
-        TextButton({
-            scope.launch {
-                check = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val uri = java.net.URI(p.url.trim())
-                        val port = if (uri.port > 0) uri.port else if (uri.scheme == "rtmps") 443 else 1935
-                        java.net.Socket().use { it.connect(java.net.InetSocketAddress(uri.host!!, port), 5000) }
-                        "Сервер отвечает (ключ не проверялся)"
-                    }.getOrElse { "Нет связи: ${it.javaClass.simpleName}" }
-                }
-            }
-        }) { Text("Проверить сервер") }
-        if (check.isNotEmpty()) Text(check)
-        TextButton({ profiles = profiles.filter { it.name != p.name }; store(context, profiles) }) { Text("Удалить профиль") }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({
-                profiles = profiles.filter { it.name != p.name } + p
-                store(context, profiles)
-            }) { Text("Сохранить профиль") }
-            if (state.active) Button({ Streamer.stop() }) { Text("STOP STREAM") }
-            else Button({
-                Streamer.quality = StreamQuality(VideoSettings(p.height, p.fps, p.kbps), p.gop)
-                Streamer.start(p.url, p.key, p.retries, p.delay)
-                if (!running && Streamer.state.value.active) capture()
-            }, enabled = p.key.isNotBlank() && p.url.isNotBlank()) { Text("START STREAM") }
-        }
-        RecordingPanel(vm)
+    Text("Звук", style = MaterialTheme.typography.titleMedium)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Switch(s.systemOn, { Mixer.settings.value = s.copy(systemOn = it); warn(it) })
+        Text("Системный звук ${(s.systemGain * 100).toInt()}%")
     }
+    Slider(s.systemGain, { Mixer.settings.value = s.copy(systemGain = it) }, valueRange = 0f..2f, enabled = s.systemOn)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Switch(s.micOn, { Mixer.settings.value = s.copy(micOn = it); warn(it) })
+        Text("Микрофон ${(s.micGain * 100).toInt()}%")
+    }
+    Slider(s.micGain, { Mixer.settings.value = s.copy(micGain = it) }, valueRange = 0f..2f, enabled = s.micOn)
+    if (hint.isNotEmpty()) Text(hint)
 }

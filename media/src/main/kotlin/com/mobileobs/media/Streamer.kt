@@ -4,142 +4,257 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import com.mobileobs.domain.publishUrl
+import com.mobileobs.domain.retryDelay
 import com.pedro.common.ConnectChecker
 import com.pedro.rtmp.rtmp.RtmpClient
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 
 data class StreamState(
-    val status: String = "Не подключено", val live: Boolean = false, val active: Boolean = false,
-    val since: Long = 0, val bitrate: Long = 0, val bytes: Long = 0, val info: String = "", val fps: Int = 0,
+    val status: String = "Не подключено",
+    val live: Boolean = false,
+    val active: Boolean = false,
+    /** SystemClock.elapsedRealtime() первой успешной публикации. */
+    val since: Long = 0,
+    val networkBps: Long = 0,
+    val encoderBps: Long = 0,
+    val bytes: Long = 0,
+    val info: String = "",
+    val fps: Int = 0,
+    val droppedVideo: Long = 0,
+    val droppedAudio: Long = 0,
+    val audioPerSecond: Long = 0,
+    val error: String = "",
 )
 
-/** RTMP получает те же закодированные кадры, что и MP4. */
 data class StreamQuality(val video: com.mobileobs.domain.VideoSettings, val gop: Int)
 
+private const val CONNECT_TIMEOUT = 15_000L
+private const val SEND_TIMEOUT = 10_000L
+private const val STABLE_AFTER = 30_000L
+
+/**
+ * RTMP/RTMPS-выход. Состояние меняется только в главном потоке,
+ * кадры приходят из потока захвата. «В эфире» ставится только после того,
+ * как сервер принял публикацию (onConnectionSuccess).
+ */
 object Streamer {
+    private class Link {
+        lateinit var client: RtmpClient
+        val createdAt = SystemClock.elapsedRealtime()
+        @Volatile var live = false
+        @Volatile var liveAt = 0L
+        @Volatile var sentAt = 0L
+        var base = -1L // только поток захвата
+    }
+
     @Volatile var quality = StreamQuality(com.mobileobs.domain.VideoSettings(), 2)
-    fun clearVideo() { video = null }
-    fun fps(value: Int) { handler.post { if (state.value.active) state.value = state.value.copy(fps = value) } }
     val state = MutableStateFlow(StreamState())
+
     private val handler = Handler(Looper.getMainLooper())
-    @Volatile private var client: RtmpClient? = null
+    @Volatile private var link: Link? = null
     @Volatile private var video: MediaFormat? = null
     @Volatile private var audio: MediaFormat? = null
+    @Volatile private var keyWanted = false
+
     private var url = ""
     private var secret = ""
-    private var retries = 0
-    private var left = 0
-    private var delayMs = 5000L
+    private var maxRetries = 0
+    private var attempt = 0
+    private var baseDelay = 5000L
+    private var droppedVideoBefore = 0L
+    private var droppedAudioBefore = 0L
 
-    @Volatile private var keyWanted = false
-    @Volatile private var keySeen = false
-    private var started = false
+    private val encodedBytes = AtomicLong()
+    private val audioPackets = AtomicLong()
+    private var lastBytes = 0L
+    private var lastAudio = 0L
+
+    private val retry: Runnable = Runnable { connect() }
+    private val tick: Runnable = object : Runnable {
+        override fun run() {
+            if (!state.value.active) return
+            update()
+            handler.postDelayed(this, 1000)
+        }
+    }
 
     fun videoFormat(format: MediaFormat) { video = format; handler.post { ready() } }
     fun audioFormat(format: MediaFormat) { audio = format; handler.post { ready() } }
+    fun clearVideo() { video = null }
     fun reset() { video = null; audio = null }
     fun takeKeyRequest() = keyWanted.also { if (it) keyWanted = false }
+    fun fps(value: Int) { handler.post { if (state.value.active) state.value = state.value.copy(fps = value) } }
     fun fail(message: String) { handler.post { if (state.value.active) stop(message) } }
+
     private fun ready() {
-        if (state.value.active && !started && video != null && audio != null) connect()
+        if (state.value.active && link == null && !handler.hasCallbacks(retry)) connect()
     }
 
+    /** Вызывать из главного потока. */
     fun start(server: String, key: String, attempts: Int, seconds: Int) {
-        stop()
-        if (!server.startsWith("rtmp://") && !server.startsWith("rtmps://")) {
-            state.value = StreamState("Адрес должен начинаться с rtmp:// или rtmps://")
+        if (state.value.active) return
+        val address = server.trim()
+        if (!address.startsWith("rtmp://") && !address.startsWith("rtmps://")) {
+            state.value = StreamState(error = "Адрес должен начинаться с rtmp:// или rtmps://")
             return
         }
-        url = server.trimEnd('/') + "/" + key.trim()
-        secret = key.trim()
-        retries = attempts
-        left = attempts
-        delayMs = seconds * 1000L
+        handler.removeCallbacksAndMessages(null)
+        url = publishUrl(address, key)
+        secret = key.trim().ifEmpty { url.substringAfterLast('/') }
+        maxRetries = attempts
+        attempt = 0
+        baseDelay = seconds * 1000L
+        droppedVideoBefore = 0
+        droppedAudioBefore = 0
+        encodedBytes.set(0)
+        audioPackets.set(0)
+        lastBytes = 0
+        lastAudio = 0
         state.value = StreamState("Подготовка…", active = true)
+        handler.postDelayed(tick, 1000)
         ready()
     }
 
-    fun stop(message: String = "Не подключено") {
+    fun stop(error: String = "") {
         handler.removeCallbacksAndMessages(null)
-        started = false
-        val old = client
-        client = null
-        old?.disconnect()
-        state.value = StreamState(message)
+        drop()
+        state.value = StreamState(error = error)
     }
 
-    /** Вызывается рекордером при завершении записи. */
+    /** Ручное переподключение без остановки кодеров и записи. */
+    fun reconnect() {
+        if (!state.value.active) return
+        handler.removeCallbacks(retry)
+        attempt = 0
+        drop()
+        connect()
+    }
+
+    /** Вызывается рекордером при завершении захвата. */
     fun sessionEnded() {
-        video = null
-        audio = null
+        reset()
         handler.post { if (state.value.active) stop("Захват экрана остановлен") }
     }
 
+    private fun drop() {
+        val old = link ?: return
+        link = null
+        droppedVideoBefore += old.client.droppedVideoFrames
+        droppedAudioBefore += old.client.droppedAudioFrames
+        runCatching { old.client.disconnect() }
+    }
+
     private fun connect() {
-        val v = video
-        val a = audio
-        val sps = v?.getByteBuffer("csd-0")
-        if (v == null || a == null || sps == null) {
-            return
-        }
-        started = true
-        lateinit var next: RtmpClient
-        fun on(action: () -> Unit) { handler.post { if (client === next) action() } }
-        next = RtmpClient(object : ConnectChecker {
+        if (!state.value.active || link != null) return
+        val v = video ?: return
+        val a = audio ?: return
+        val sps = v.getByteBuffer("csd-0") ?: return
+        val next = Link()
+        fun on(action: () -> Unit) { handler.post { if (link === next) action() } }
+        next.client = RtmpClient(object : ConnectChecker {
             override fun onConnectionStarted(url: String) = Unit
             override fun onConnectionSuccess() = on {
-                left = retries
-                keySeen = false
+                val now = SystemClock.elapsedRealtime()
+                next.liveAt = now
+                next.sentAt = now
+                next.live = true
                 keyWanted = true
-                state.value = state.value.copy(status = "В эфире", live = true, since = System.currentTimeMillis())
+                state.value = state.value.copy(
+                    status = "В эфире", live = true, error = "",
+                    since = state.value.since.takeIf { it > 0 } ?: now,
+                )
             }
             override fun onConnectionFailed(reason: String) = on { lost(reason) }
             override fun onDisconnect() = Unit
-            override fun onAuthError() = on { stop("Сервер отклонил авторизацию") }
+            override fun onAuthError() = on { stop("Сервер отклонил авторизацию. Проверьте Stream Key.") }
             override fun onAuthSuccess() = Unit
-            override fun onNewBitrate(bitrate: Long) = on { state.value = state.value.copy(bitrate = bitrate) }
+            override fun onNewBitrate(bitrate: Long) = on {
+                if (bitrate > 0) next.sentAt = SystemClock.elapsedRealtime()
+                state.value = state.value.copy(networkBps = bitrate)
+            }
         })
-        next.setVideoInfo(sps.duplicate(), v.getByteBuffer("csd-1")?.duplicate(), null)
-        next.setAudioInfo(
-            a.getInteger(MediaFormat.KEY_SAMPLE_RATE), a.getInteger(MediaFormat.KEY_CHANNEL_COUNT) == 2,
-        )
-        client = next
-        state.value = StreamState(
-            "Подключение…", active = true, bytes = state.value.bytes,
+        link = next
+        state.value = state.value.copy(
+            status = "Подключение…", live = false,
             info = "${v.getInteger(MediaFormat.KEY_WIDTH)}×${v.getInteger(MediaFormat.KEY_HEIGHT)}, H.264 + AAC",
         )
-        next.connect(url)
+        try {
+            next.client.setVideoInfo(sps.duplicate(), v.getByteBuffer("csd-1")?.duplicate(), null)
+            next.client.setAudioInfo(
+                a.getInteger(MediaFormat.KEY_SAMPLE_RATE), a.getInteger(MediaFormat.KEY_CHANNEL_COUNT) == 2,
+            )
+            next.client.connect(url)
+        } catch (e: Exception) {
+            lost(e.message ?: e.javaClass.simpleName)
+        }
     }
 
     private fun lost(reason: String) {
-        val old = client
-        client = null
-        old?.disconnect()
+        drop()
         // Ключ не должен попасть на экран вместе с текстом ошибки
         val safe = if (secret.isEmpty()) reason else reason.replace(secret, "***")
-        if (left-- > 0) {
-            state.value = state.value.copy(status = "Обрыв: $safe. Повторное подключение…", live = false)
-            handler.postDelayed({ connect() }, delayMs)
-        } else stop("Соединение потеряно: $safe")
+        if (reason.contains("malformed", true)) {
+            stop("Неверный адрес сервера: $safe")
+        } else if (attempt < maxRetries) {
+            attempt++
+            val delay = retryDelay(baseDelay, attempt)
+            state.value = state.value.copy(
+                status = "Повтор $attempt из $maxRetries через ${delay / 1000} с", live = false,
+                networkBps = 0, error = safe,
+            )
+            handler.postDelayed(retry, delay)
+        } else stop("Не удалось подключиться: $safe")
+    }
+
+    private fun update() {
+        val now = SystemClock.elapsedRealtime()
+        val bytes = encodedBytes.get()
+        val packets = audioPackets.get()
+        val current = link
+        val droppedVideo = droppedVideoBefore + (current?.client?.droppedVideoFrames ?: 0L)
+        // После потери кадров просим ключевой, чтобы картинка восстановилась быстрее
+        if (droppedVideo > state.value.droppedVideo) keyWanted = true
+        state.value = state.value.copy(
+            bytes = bytes, encoderBps = (bytes - lastBytes) * 8, audioPerSecond = packets - lastAudio,
+            droppedVideo = droppedVideo,
+            droppedAudio = droppedAudioBefore + (current?.client?.droppedAudioFrames ?: 0L),
+        )
+        lastBytes = bytes
+        lastAudio = packets
+        if (current == null) return
+        if (!current.live && now - current.createdAt > CONNECT_TIMEOUT) lost("сервер не ответил за 15 с")
+        else if (current.live && now - current.sentAt > SEND_TIMEOUT) lost("данные не отправляются 10 с")
+        else if (current.live && now - current.liveAt > STABLE_AFTER) attempt = 0
     }
 
     fun video(data: ByteBuffer, info: MediaCodec.BufferInfo) = send(data, info, true)
     fun audio(data: ByteBuffer, info: MediaCodec.BufferInfo) = send(data, info, false)
 
     private fun send(data: ByteBuffer, info: MediaCodec.BufferInfo, isVideo: Boolean) {
-        val target = client ?: return
-        if (!state.value.live) return
-        if (isVideo && info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) keySeen = true
-        if (!keySeen) return
+        val target = link ?: return
+        if (!target.live) return
+        // Время каждого подключения начинается с нуля от первого ключевого кадра
+        if (target.base < 0) {
+            if (!isVideo || info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME == 0) return
+            target.base = info.presentationTimeUs
+        }
+        val time = info.presentationTimeUs - target.base
+        if (time < 0) return
         // Буфер кодера будет переиспользован, поэтому отдаём копию
         val source = data.duplicate()
-        source.position(info.offset)
         source.limit(info.offset + info.size)
+        source.position(info.offset)
         val copy = ByteBuffer.allocateDirect(info.size).put(source)
         copy.flip()
-        val meta = MediaCodec.BufferInfo().apply { set(0, info.size, info.presentationTimeUs, info.flags) }
-        if (isVideo) target.sendVideo(copy, meta) else target.sendAudio(copy, meta)
-        handler.post { if (client === target) state.value = state.value.copy(bytes = state.value.bytes + meta.size) }
+        val meta = MediaCodec.BufferInfo().apply { set(0, info.size, time, info.flags) }
+        if (isVideo) target.client.sendVideo(copy, meta) else {
+            target.client.sendAudio(copy, meta)
+            audioPackets.incrementAndGet()
+        }
+        encodedBytes.addAndGet(info.size.toLong())
     }
 }

@@ -34,6 +34,7 @@ fun RecordingPanel(vm: StudioViewModel) {
     val video by vm.video.collectAsStateWithLifecycle(VideoSettings())
     var hevc by remember { mutableStateOf(Recorder.hevc) }
     val running by RecordingService.running.collectAsStateWithLifecycle()
+    val finishing by RecordingService.finishing.collectAsStateWithLifecycle()
     CaptureSelector()
     FilterChip(hevc, { hevc = !hevc; Recorder.hevc = hevc }, { Text("Запись в H.265") })
     Recorder.settings = video
@@ -45,7 +46,7 @@ fun RecordingPanel(vm: StudioViewModel) {
     if (state.message.isNotEmpty()) Text(state.message)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.status == Status.IDLE) {
-            Button(onClick = {
+            Button(enabled = !finishing, onClick = {
                 if (running) context.startService(RecordingService.command(context, RecordingService.RECORD))
                 else start()
             }) { Text("START RECORDING") }

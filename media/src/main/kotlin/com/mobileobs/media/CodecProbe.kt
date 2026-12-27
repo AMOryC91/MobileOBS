@@ -16,3 +16,11 @@ class CodecProbe @Inject constructor() {
                     }
             }
 }
+
+/** Есть ли на устройстве H.264-энкодер с таким размером и частотой. */
+fun avcSupports(width: Int, height: Int, fps: Int): Boolean =
+    MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { codec ->
+        codec.isEncoder && codec.supportedTypes.any { it.equals("video/avc", true) } &&
+            codec.getCapabilitiesForType("video/avc").videoCapabilities
+                ?.areSizeAndRateSupported(width, height, fps.toDouble()) == true
+    }
