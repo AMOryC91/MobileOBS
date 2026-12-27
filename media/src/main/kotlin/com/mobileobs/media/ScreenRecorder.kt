@@ -57,6 +57,9 @@ internal class ScreenRecorder(
         var info = ""
         val callback = object : MediaProjection.Callback() {
             override fun onStop() { stopRequested = true }
+            override fun onCapturedContentVisibilityChanged(isVisible: Boolean) {
+                SceneBus.captureVisible.value = isVisible
+            }
             override fun onCapturedContentResize(width: Int, height: Int) {
                 val (cw, ch) = scaledSize(width, height, settings.height)
                 SceneBus.screenSize.value = cw to ch
@@ -92,6 +95,8 @@ internal class ScreenRecorder(
             surface = enc.createInputSurface()
             enc.start()
             SceneBus.screenSize.value = w to h
+            SceneBus.captureVisible.value = true
+            SceneBus.lastFrame = null
             val compositor = Compositor(context, surface, w, h)
             gl = compositor
             val values = ContentValues().apply {

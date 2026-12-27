@@ -22,10 +22,12 @@ class ScenePreviewView(context: Context, private val w: Int, private val h: Int)
             runCatching {
                 gl = Compositor(context.applicationContext, surface, w, h, preview = true)
                 while (running) {
+                    SceneBus.previewShown = windowVisibility == VISIBLE
                     if (windowVisibility == VISIBLE) gl?.draw() else gl?.cameraActive(false)
                     Thread.sleep(33)
                 }
             }.onFailure { android.util.Log.e("Preview", "render", it) }
+            SceneBus.previewShown = false
             runCatching { gl?.release() }
             surface.release()
         }.also { it.start() }

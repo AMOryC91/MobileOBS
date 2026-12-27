@@ -41,8 +41,11 @@ fun RecordingPanel(vm: StudioViewModel) {
     }
     fun ask() {
         val manager = context.getSystemService(MediaProjectionManager::class.java)
+        val appSource = com.mobileobs.media.SceneBus.layers.value.any {
+            it.type == com.mobileobs.domain.LayerType.SCREEN && it.content.isNotEmpty()
+        }
         capture.launch(
-            if (android.os.Build.VERSION.SDK_INT >= 34 && whole.value) manager.createScreenCaptureIntent(
+            if (android.os.Build.VERSION.SDK_INT >= 34 && (whole.value || appSource)) manager.createScreenCaptureIntent(
                 android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay(),
             ) else manager.createScreenCaptureIntent(),
         )

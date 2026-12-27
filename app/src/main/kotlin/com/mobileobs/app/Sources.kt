@@ -47,10 +47,19 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
     val gif = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) add(LayerType.BANNER, "Баннер", keep(it))
     }
+    var picking by remember { mutableStateOf(false) }
+    if (picking) AppPicker({ picking = false }) { pkg, label ->
+        val screen = layers.find { it.type == LayerType.SCREEN }
+        vm.saveLayer(screen?.copy(content = pkg, name = label) ?: Layer(sceneId = id, type = LayerType.SCREEN,
+            name = label, content = pkg, order = (layers.minOfOrNull { it.order } ?: 1) - 1))
+    }
     Section("Добавить источник") {
         Chips {
             AssistChip({ add(LayerType.SCREEN, "Экран") }, { Text("🖥 Экран") },
                 enabled = layers.none { it.type == LayerType.SCREEN })
+            AssistChip({
+                picking = true
+            }, { Text("📱 Приложение") })
             AddCamera { camera ->
                 vm.saveLayer(Layer(sceneId = id, type = LayerType.CAMERA, name = "Камера", content = camera,
                     x = 0.6f, y = 0.6f, w = 0.35f, h = 0.35f, order = top))
@@ -96,6 +105,16 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
     val l = layers.find { it.id == selected } ?: return
     if (l.locked) return
     fun save(n: Layer) { vm.saveLayer(n) }
+    if (l.type == LayerType.SCREEN && l.content.isNotEmpty()) Section("Приложение") {
+        val open by SceneBus.gateOpen.collectAsStateWithLifecycle()
+        Text("Захватывается весь экран, в сцену попадает только ${l.name}.")
+        Button({
+            context.startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+        }) { Text("Разрешить доступ к использованию") }
+        if (!com.mobileobs.media.AppGate.allowed(context)) Text("Без этого разрешения вместо приложения будет пусто",
+            color = MaterialTheme.colorScheme.error)
+        else if (!open) Text("Приложение не открыто: держится последний кадр")
+    }
     if (l.type == LayerType.TEXT) Section("Текст") {
         var text by remember(l.id) { mutableStateOf(l.content) }
         OutlinedTextField(text, { text = it; save(l.copy(content = it)) }, Modifier.fillMaxWidth(), minLines = 4)

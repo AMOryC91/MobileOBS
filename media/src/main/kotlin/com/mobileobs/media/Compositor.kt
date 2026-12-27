@@ -19,9 +19,16 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.flow.MutableStateFlow
 
+class LastFrame(val pixels: ByteBuffer, val width: Int, val height: Int)
+
 object SceneBus {
     val frameSize = MutableStateFlow(1280 to 720)
     val screenSize = MutableStateFlow(0 to 0)
+    /** false, когда захваченное приложение не видно: держим последний кадр. */
+    val captureVisible = MutableStateFlow(true)
+    @Volatile var previewShown = false
+    @Volatile var lastFrame: LastFrame? = null
+    val gateOpen = MutableStateFlow(true)
     val layers = MutableStateFlow<List<Layer>>(emptyList())
     /** Размеры исходных картинок слоёв: нужны редактору для рамки выделения. */
     val sizes = MutableStateFlow<Map<Long, Pair<Int, Int>>>(emptyMap())
@@ -71,6 +78,70 @@ internal class Compositor(private val context: Context, target: Surface, private
     private val screenId = texture(OES)
     private val surfaceTexture = SurfaceTexture(screenId).apply { setDefaultBufferSize(w, h) }
     val screen = Surface(surfaceTexture)
+    @Volatile private var hasFrame = false
+    private var snappedAt = 0L
+    private var uploaded: LastFrame? = null
+    private val lastId by lazy { texture(GLES20.GL_TEXTURE_2D) }
+    private val flip = FloatArray(16).also { Matrix.setIdentityM(it, 0); it[5] = -1f; it[13] = 1f }
+
+    init { surfaceTexture.setOnFrameAvailableListener { hasFrame = true } }
+
+    private val gate = AppGate(context)
+    private var checkedAt = 0L
+    private var heldFor = ""
+    private var hasHeld = false
+    private val heldId by lazy {
+        texture(GLES20.GL_TEXTURE_2D).also {
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+        }
+    }
+    private val heldBuffer by lazy {
+        val ids = IntArray(1)
+        GLES20.glGenFramebuffers(1, ids, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, ids[0])
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+            GLES20.GL_TEXTURE_2D, heldId, 0)
+        ids[0]
+    }
+    private val full = Layer(sceneId = 0, type = LayerType.SCREEN, name = "")
+
+    /** Пока открыто выбранное приложение, копируем кадр; иначе остаётся прошлая копия. */
+    private fun hold(target: String) {
+        if (target != heldFor) { heldFor = target; hasHeld = false }
+        if (System.nanoTime() - checkedAt > 100_000_000) {
+            checkedAt = System.nanoTime()
+            SceneBus.gateOpen.value = gate.open(target)
+        }
+        if (!SceneBus.gateOpen.value || !hasFrame) return
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, heldBuffer)
+        quad(full, screenProgram, OES, screenId, screenMatrix, 0, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        hasHeld = true
+    }
+
+    /** Копия кадра захвата для предпросмотра, пока сам редактор не на экране. */
+    private fun snapshot(gated: Boolean) {
+        if (!hasFrame || SceneBus.previewShown || System.nanoTime() - snappedAt < 500_000_000) return
+        snappedAt = System.nanoTime()
+        if (gated) quad(full, imageProgram, GLES20.GL_TEXTURE_2D, heldId, flip, 0, 0)
+        else quad(full, screenProgram, OES, screenId, screenMatrix, 0, 0)
+        val pixels = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+        GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
+        SceneBus.lastFrame = LastFrame(pixels, w, h)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+    }
+
+    private fun drawLastFrame(layer: Layer, frame: LastFrame, source: Pair<Int, Int>) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lastId)
+        if (frame !== uploaded) {
+            frame.pixels.position(0)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, frame.width, frame.height, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, frame.pixels)
+            uploaded = frame
+        }
+        quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, lastId, flip, source.first, source.second)
+    }
     private val cameraProgram = program(
         "#extension GL_OES_EGL_image_external : require\nprecision mediump float;" +
             "uniform samplerExternalOES s; uniform float a,r,b; uniform vec2 size; uniform vec3 bc; varying vec2 v,l;" +
@@ -213,13 +284,20 @@ internal class Compositor(private val context: Context, target: Surface, private
             screenSize = source
             if (!preview) surfaceTexture.setDefaultBufferSize(source.first, source.second)
         }
-        surfaceTexture.updateTexImage()
-        surfaceTexture.getTransformMatrix(screenMatrix)
+        val live = SceneBus.captureVisible.value
+        if (live) {
+            surfaceTexture.updateTexImage()
+            surfaceTexture.getTransformMatrix(screenMatrix)
+        }
         GLES20.glViewport(0, 0, w, h)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        val app = SceneBus.layers.value.find { it.type == LayerType.SCREEN }?.content.orEmpty()
+        val gated = !preview && app.isNotEmpty()
+        if (gated) hold(app)
+        if (!preview && live && (!gated || hasHeld)) snapshot(gated)
         var layers = SceneBus.layers.value.sortedBy { it.order }
         if (layers.none { it.type == LayerType.SCREEN }) {
             layers = listOf(Layer(sceneId = 0, type = LayerType.SCREEN, name = "")) + layers
@@ -233,8 +311,12 @@ internal class Compositor(private val context: Context, target: Surface, private
             if (layer.type == LayerType.SCREEN) {
                 if (preview && SceneBus.sizes.value[layer.id] != source) SceneBus.sizes.value += layer.id to source
                 if (!layer.visible) continue
-                if (preview) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, placeholder, identity, source.first, source.second)
-                else quad(layer, screenProgram, OES, screenId, screenMatrix, source.first, source.second)
+                val frame = SceneBus.lastFrame
+                if (preview && frame != null) drawLastFrame(layer, frame, source)
+                else if (preview) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, placeholder, identity, source.first, source.second)
+                else if (gated) {
+                    if (hasHeld) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, heldId, flip, source.first, source.second)
+                } else quad(layer, screenProgram, OES, screenId, screenMatrix, source.first, source.second)
                 continue
             }
             if (layer.type == LayerType.CAMERA) {
