@@ -4,6 +4,11 @@ import android.Manifest
 import android.app.Activity
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.widget.Toast
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +18,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -26,43 +32,23 @@ fun RecordingPanel(vm: StudioViewModel) {
     val context = LocalContext.current
     val state by Recorder.state.collectAsStateWithLifecycle()
     val video by vm.video.collectAsStateWithLifecycle(VideoSettings())
-    val capture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        val data = it.data
-        if (it.resultCode == Activity.RESULT_OK && data != null) {
-            RecordingService.start(context, it.resultCode, data, video)
-        } else {
-            Recorder.state.value = Recorder.state.value.copy(message = "Захват экрана отклонён")
-        }
-    }
-    val whole = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
-    if (android.os.Build.VERSION.SDK_INT >= 34) androidx.compose.foundation.layout.Row {
-        androidx.compose.material3.FilterChip(whole.value, { whole.value = true }, { androidx.compose.material3.Text("Весь экран") })
-        androidx.compose.material3.FilterChip(!whole.value, { whole.value = false }, { androidx.compose.material3.Text("Приложение") })
-    }
-    fun ask() {
-        val manager = context.getSystemService(MediaProjectionManager::class.java)
-        val appSource = com.mobileobs.media.SceneBus.layers.value.any {
-            it.type == com.mobileobs.domain.LayerType.SCREEN && it.content.isNotEmpty()
-        }
-        capture.launch(
-            if (android.os.Build.VERSION.SDK_INT >= 34 && (whole.value || appSource)) manager.createScreenCaptureIntent(
-                android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay(),
-            ) else manager.createScreenCaptureIntent(),
-        )
-    }
-    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        ask()
+    var hevc by remember { mutableStateOf(Recorder.hevc) }
+    val running by RecordingService.running.collectAsStateWithLifecycle()
+    CaptureSelector()
+    FilterChip(hevc, { hevc = !hevc; Recorder.hevc = hevc }, { Text("Запись в H.265") })
+    Recorder.settings = video
+    val start = rememberCapture(video, true, 128, 2) {
+        Recorder.state.value = Recorder.state.value.copy(message = "Захват экрана отклонён")
     }
     val time = "%02d:%02d".format(state.seconds / 60, state.seconds % 60)
-    Text("Статус: ${state.status}  $time")
+    Text("Запись: ${state.status}  $time")
     if (state.message.isNotEmpty()) Text(state.message)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.status == Status.IDLE) {
             Button(onClick = {
-                val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
-                if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
-                notifications.launch(needed.toTypedArray())
-            }) { Text("Начать запись") }
+                if (running) context.startService(RecordingService.command(context, RecordingService.RECORD))
+                else start()
+            }) { Text("START RECORDING") }
         } else {
             OutlinedButton(
                 onClick = { context.startService(RecordingService.command(context, RecordingService.PAUSE)) },
@@ -71,7 +57,46 @@ fun RecordingPanel(vm: StudioViewModel) {
             Button(
                 onClick = { context.startService(RecordingService.command(context, RecordingService.STOP)) },
                 enabled = state.status != Status.SAVING,
-            ) { Text("Остановить") }
+            ) { Text("STOP RECORDING") }
         }
+    }
+}
+
+/** Разрешения и системное согласие, затем запуск общего захвата. */
+@Composable
+fun rememberCapture(video: VideoSettings, record: Boolean, audio: Int, gop: Int, denied: () -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val settings by rememberUpdatedState(video)
+    val audioRate by rememberUpdatedState(audio)
+    val keyframe by rememberUpdatedState(gop)
+    val capture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val data = it.data
+        if (it.resultCode == Activity.RESULT_OK && data != null) {
+            RecordingService.start(context, it.resultCode, data, settings, record, audioRate, keyframe)
+        } else denied()
+    }
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val manager = context.getSystemService(MediaProjectionManager::class.java)
+        val app = savedApp(context).first
+        com.mobileobs.media.SceneBus.captureApp = app
+        if (app.isNotEmpty() && Build.VERSION.SDK_INT < 34) {
+            Toast.makeText(context, "Захват одного приложения требует Android 14 QPR2+. Выберите «Весь экран».",
+                Toast.LENGTH_LONG).show()
+            denied()
+            return@rememberLauncherForActivityResult
+        }
+        capture.launch(
+            if (Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(
+                if (app.isEmpty()) android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()
+                else android.media.projection.MediaProjectionConfig.createConfigForUserChoice(),
+            ) else manager.createScreenCaptureIntent(),
+        )
+    }
+    return {
+        val needed = mutableListOf<String>()
+        val mixer = com.mobileobs.media.Mixer.settings.value
+        if (mixer.micOn || mixer.systemOn) needed.add(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        permissions.launch(needed.toTypedArray())
     }
 }

@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 class LastFrame(val pixels: ByteBuffer, val width: Int, val height: Int)
 
 object SceneBus {
+    /** null: по слою сцены, "": весь экран, иначе пакет приложения. */
+    @Volatile var captureApp: String? = null
     val frameSize = MutableStateFlow(1280 to 720)
     val screenSize = MutableStateFlow(0 to 0)
     /** false, когда захваченное приложение не видно: держим последний кадр. */
@@ -39,11 +41,12 @@ private const val VERTEX = "attribute vec2 p; attribute vec2 t; uniform mat4 m; 
     "void main(){ l=q; gl_Position=vec4(p,0.,1.); v=(m*vec4(t,0.,1.)).xy; }"
 
 /** Все методы вызываются из одного потока (потока записи). */
-internal class Compositor(private val context: Context, target: Surface, private val w: Int, private val h: Int,
+internal class Compositor(private val context: Context, target: Surface, private var w: Int, private var h: Int,
     private val preview: Boolean = false) {
     private val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val eglContext: EGLContext
-    private val window: EGLSurface
+    private var window: EGLSurface
+    private val targets = mutableMapOf<Surface, EGLSurface>()
     private val textures = mutableMapOf<String, Triple<Int, Int, Int>>()
     private val identity = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     private val screenMatrix = FloatArray(16)
@@ -61,6 +64,7 @@ internal class Compositor(private val context: Context, target: Surface, private
         eglContext = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
         window = EGL14.eglCreateWindowSurface(display, config, target, intArrayOf(EGL14.EGL_NONE), 0)
+        targets[target] = window
         check(EGL14.eglMakeCurrent(display, window, window, eglContext)) { "EGL: нет контекста" }
     }
 
@@ -86,46 +90,13 @@ internal class Compositor(private val context: Context, target: Surface, private
 
     init { surfaceTexture.setOnFrameAvailableListener { hasFrame = true } }
 
-    private val gate = AppGate(context)
-    private var checkedAt = 0L
-    private var heldFor = ""
-    private var hasHeld = false
-    private val heldId by lazy {
-        texture(GLES20.GL_TEXTURE_2D).also {
-            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
-                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
-        }
-    }
-    private val heldBuffer by lazy {
-        val ids = IntArray(1)
-        GLES20.glGenFramebuffers(1, ids, 0)
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, ids[0])
-        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
-            GLES20.GL_TEXTURE_2D, heldId, 0)
-        ids[0]
-    }
     private val full = Layer(sceneId = 0, type = LayerType.SCREEN, name = "")
 
-    /** Пока открыто выбранное приложение, копируем кадр; иначе остаётся прошлая копия. */
-    private fun hold(target: String) {
-        if (target != heldFor) { heldFor = target; hasHeld = false }
-        if (System.nanoTime() - checkedAt > 100_000_000) {
-            checkedAt = System.nanoTime()
-            SceneBus.gateOpen.value = gate.open(target)
-        }
-        if (!SceneBus.gateOpen.value || !hasFrame) return
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, heldBuffer)
-        quad(full, screenProgram, OES, screenId, screenMatrix, 0, 0)
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        hasHeld = true
-    }
-
     /** Копия кадра захвата для предпросмотра, пока сам редактор не на экране. */
-    private fun snapshot(gated: Boolean) {
+    private fun snapshot() {
         if (!hasFrame || SceneBus.previewShown || System.nanoTime() - snappedAt < 500_000_000) return
         snappedAt = System.nanoTime()
-        if (gated) quad(full, imageProgram, GLES20.GL_TEXTURE_2D, heldId, flip, 0, 0)
-        else quad(full, screenProgram, OES, screenId, screenMatrix, 0, 0)
+        quad(full, screenProgram, OES, screenId, screenMatrix, 0, 0)
         val pixels = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
         GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
         SceneBus.lastFrame = LastFrame(pixels, w, h)
@@ -160,6 +131,7 @@ internal class Compositor(private val context: Context, target: Surface, private
     private val manager = context.getSystemService(CameraManager::class.java)
     private var cameraSize = 720 to 1280
     private var cameraSizeFor = ""
+    private var bufferSize = 1280 to 720
 
     /** Скрытый предпросмотр отпускает камеру. */
     fun cameraActive(on: Boolean) {
@@ -171,12 +143,13 @@ internal class Compositor(private val context: Context, target: Surface, private
 
     private fun orientedSize(id: String): Pair<Int, Int> {
         val rotation = context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).rotation
-        if (id + rotation != cameraSizeFor) {
-            cameraSizeFor = id + rotation
+        val sizeKey = "$id|$rotation|$bufferSize"
+        if (sizeKey != cameraSizeFor) {
+            cameraSizeFor = sizeKey
             val sensor = runCatching {
                 manager.getCameraCharacteristics(id).get(CameraCharacteristics.SENSOR_ORIENTATION)
             }.getOrNull() ?: 90
-            cameraSize = if ((sensor + rotation * 90) % 180 != 0) 720 to 1280 else 1280 to 720
+            cameraSize = if ((sensor + rotation * 90) % 180 != 0) bufferSize.second to bufferSize.first else bufferSize
         }
         return cameraSize
     }
@@ -277,6 +250,22 @@ internal class Compositor(private val context: Context, target: Surface, private
         }
     }
 
+    /** Следующий draw() пойдёт в этот Surface. */
+    fun target(surface: Surface, width: Int, height: Int) {
+        window = targets.getOrPut(surface) {
+            val id = IntArray(1)
+            EGL14.eglQueryContext(display, eglContext, EGL14.EGL_CONFIG_ID, id, 0)
+            val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
+            EGL14.eglChooseConfig(display, intArrayOf(EGL14.EGL_CONFIG_ID, id[0], EGL14.EGL_NONE), 0, configs, 0, 1, IntArray(1), 0)
+            EGL14.eglCreateWindowSurface(display, configs[0], surface, intArrayOf(EGL14.EGL_NONE), 0)
+        }
+        check(EGL14.eglMakeCurrent(display, window, window, eglContext)) { "EGL: выход недоступен" }
+        w = width
+        h = height
+    }
+
+    fun forget(surface: Surface) { targets.remove(surface)?.let { EGL14.eglDestroySurface(display, it) } }
+
     fun draw() {
         if (preview) SceneBus.frameSize.value = w to h
         val source = SceneBus.screenSize.value.takeIf { it.first > 0 } ?: (w to h)
@@ -294,10 +283,7 @@ internal class Compositor(private val context: Context, target: Surface, private
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        val app = SceneBus.layers.value.find { it.type == LayerType.SCREEN }?.content.orEmpty()
-        val gated = !preview && app.isNotEmpty()
-        if (gated) hold(app)
-        if (!preview && live && (!gated || hasHeld)) snapshot(gated)
+        if (!preview && live) snapshot()
         var layers = SceneBus.layers.value.sortedBy { it.order }
         if (layers.none { it.type == LayerType.SCREEN }) {
             layers = listOf(Layer(sceneId = 0, type = LayerType.SCREEN, name = "")) + layers
@@ -306,8 +292,14 @@ internal class Compositor(private val context: Context, target: Surface, private
         cameraActive(true)
         cameraTexture.updateTexImage()
         cameraTexture.getTransformMatrix(cameraMatrix)
-        val activeCamera = layers.lastOrNull { it.type == LayerType.CAMERA && it.visible }
-        CameraHub.want(context, activeCamera?.content, activeCamera?.fps ?: 0)
+        val cam = layers.lastOrNull { it.type == LayerType.CAMERA && it.visible }
+        val wantedSize = if (cam != null && cam.camW > 0) cam.camW to cam.camH else 1280 to 720
+        if (wantedSize != bufferSize) {
+            bufferSize = wantedSize
+            cameraTexture.setDefaultBufferSize(wantedSize.first, wantedSize.second)
+            CameraHub.refresh()
+        }
+        CameraHub.want(context, cam?.content, cam?.fps ?: 0)
         for (layer in layers) {
             if (layer.type == LayerType.SCREEN) {
                 if (preview && SceneBus.sizes.value[layer.id] != source) SceneBus.sizes.value += layer.id to source
@@ -315,9 +307,7 @@ internal class Compositor(private val context: Context, target: Surface, private
                 val frame = SceneBus.lastFrame
                 if (preview && frame != null) drawLastFrame(layer, frame, source)
                 else if (preview) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, placeholder, identity, source.first, source.second)
-                else if (gated) {
-                    if (hasHeld) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, heldId, flip, source.first, source.second)
-                } else quad(layer, screenProgram, OES, screenId, screenMatrix, source.first, source.second)
+                else quad(layer, screenProgram, OES, screenId, screenMatrix, source.first, source.second)
                 continue
             }
             if (layer.type == LayerType.CAMERA) {
@@ -329,13 +319,15 @@ internal class Compositor(private val context: Context, target: Surface, private
                 continue
             }
             if (layer.type == LayerType.BANNER) { banner(layer); continue }
-            val boxW = (layer.w * w).toInt()
-            val boxH = (layer.h * h).toInt()
+            val textH = 1080
+            val textW = textH * w / h
+            val boxW = (layer.w * textW).toInt()
+            val boxH = (layer.h * textH).toInt()
             val key = if (layer.type != LayerType.TEXT) "${layer.type}|${layer.color}|${layer.content}"
             else "$boxW|$boxH|" + layer.copy(id = 0, name = "", x = 0f, y = 0f, rotation = 0f, alpha = 1f, order = 0)
             used.add(key)
             val cached = textures.getOrPut(key) {
-                val image = if (layer.type == LayerType.TEXT) textBitmap(layer, boxW, boxH, h) else bitmap(layer)
+                val image = if (layer.type == LayerType.TEXT) textBitmap(layer, boxW, boxH, textH) else bitmap(layer)
                 if (image == null) Triple(0, 0, 0) else {
                     val id = texture(GLES20.GL_TEXTURE_2D)
                     GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, image, 0)
@@ -394,8 +386,9 @@ internal class Compositor(private val context: Context, target: Surface, private
             val scale = maxOf(width / bw, height / bh)
             val mirror = if (preview) layer.mirrorPreview else layer.mirrorRecord
             for (i in 0 until 8 step 2) {
-                var u = (corners[i] - .5f) * width / (bw * scale)
-                var v = (.5f - corners[i + 1]) * height / (bh * scale)
+                val stretch = layer.scale == 2
+                var u = (corners[i] - .5f) * if (stretch) 1f else width / (bw * scale)
+                var v = (.5f - corners[i + 1]) * if (stretch) 1f else height / (bh * scale)
                 if (mirror) u = -u
                 repeat(layer.turn) { val old = u; u = v; v = -old }
                 uv[i] = u + .5f
@@ -456,7 +449,7 @@ internal class Compositor(private val context: Context, target: Surface, private
         surfaceTexture.release()
         // Уничтожение контекста освобождает текстуры и программы
         EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-        EGL14.eglDestroySurface(display, window)
+        targets.values.forEach { EGL14.eglDestroySurface(display, it) }
         EGL14.eglDestroyContext(display, eglContext)
         EGL14.eglTerminate(display)
     }

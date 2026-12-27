@@ -26,8 +26,10 @@ class RecordingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             START -> if (recorder == null) start(intent)
+            RECORD -> recorder?.recordWanted = true
             PAUSE -> recorder?.let { it.paused = !it.paused }
-            STOP -> recorder?.stopRequested = true
+            STOP -> recorder?.recordWanted = false
+            STOP_STREAM -> Streamer.stop()
         }
         if (recorder == null) stopSelf()
         return START_NOT_STICKY
@@ -44,8 +46,10 @@ class RecordingService : Service() {
             )
             val notification = Notification.Builder(this, "rec")
                 .setSmallIcon(android.R.drawable.presence_video_online)
-                .setContentTitle("Mobile OBS записывает экран")
-                .addAction(Notification.Action.Builder(null, "Стоп", stop).build())
+                .setContentTitle("Mobile OBS захватывает экран")
+                .addAction(Notification.Action.Builder(null, "Stop Recording", stop).build())
+                .addAction(Notification.Action.Builder(null, "Stop Streaming",
+                    PendingIntent.getService(this, 1, command(this, STOP_STREAM), PendingIntent.FLAG_IMMUTABLE)).build())
                 .build()
             var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             if (Build.VERSION.SDK_INT >= 30 &&
@@ -68,12 +72,20 @@ class RecordingService : Service() {
             recorder = ScreenRecorder(this, projection, settings) {
                 Handler(Looper.getMainLooper()).post {
                     recorder = null
+                    running.value = false
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
-            }.also { it.start() }
+            }.also {
+                it.recordWanted = intent.getBooleanExtra("record", true)
+                it.audioKbps = intent.getIntExtra("audio", 128)
+                it.keyframeSeconds = intent.getIntExtra("gop", 2)
+                running.value = true
+                it.start()
+            }
         } catch (e: Exception) {
             Recorder.state.value = RecordingState(message = "Ошибка запуска: ${e.message}")
+            Streamer.stop("Ошибка запуска: ${e.message}")
         }
     }
 
@@ -89,15 +101,19 @@ class RecordingService : Service() {
         const val START = "start"
         const val PAUSE = "pause"
         const val STOP = "stop"
+        const val RECORD = "record"
+        const val STOP_STREAM = "stopStream"
+        val running = kotlinx.coroutines.flow.MutableStateFlow(false)
 
         fun command(context: Context, action: String): Intent =
             Intent(context, RecordingService::class.java).setAction(action)
 
-        fun start(context: Context, code: Int, data: Intent, video: VideoSettings) {
+        fun start(context: Context, code: Int, data: Intent, video: VideoSettings, record: Boolean, audio: Int, gop: Int) {
             context.startForegroundService(
                 command(context, START).putExtra("code", code).putExtra("data", data)
                     .putExtra("height", video.height).putExtra("fps", video.fps)
-                    .putExtra("bitrate", video.bitrateKbps),
+                    .putExtra("bitrate", video.bitrateKbps).putExtra("record", record)
+                    .putExtra("audio", audio).putExtra("gop", gop),
             )
         }
     }

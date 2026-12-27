@@ -1,5 +1,7 @@
 package com.mobileobs.media
 
+import java.nio.ByteBuffer
+
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -103,8 +105,10 @@ internal class AudioEngine(
     context: Context,
     projection: MediaProjection,
     private val clock: PauseClock,
+    private val bitrate: Int,
+    private val onData: (ByteBuffer, MediaCodec.BufferInfo) -> Unit,
 ) {
-    var track = -1
+    var output: MediaFormat? = null
         private set
     var done = false
         private set
@@ -135,7 +139,7 @@ internal class AudioEngine(
     private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
         val out = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 1)
         out.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-        out.setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+        out.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
         out.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, CHUNK * 2)
         configure(out, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         start()
@@ -155,7 +159,7 @@ internal class AudioEngine(
         return "$name: " + if (on != want) "не переключился" else if (on) "включён" else "выключен"
     }
 
-    fun step(muxer: MediaMuxer, muxing: Boolean, stopUs: Long?) {
+    fun step(stopUs: Long?) {
         val s = Mixer.settings.value
         if (s.aec != echoMode) { releaseEffects(); mic.close(); echoMode = s.aec }
         if (!s.micOn) releaseEffects()
@@ -200,18 +204,22 @@ internal class AudioEngine(
         Mixer.meters.value = AudioMeters(
             system.level * s.master, mic.level * s.master, system.label(), mic.label(), report,
         )
-        drain(muxer, muxing)
+        drain()
     }
 
-    private fun drain(muxer: MediaMuxer, muxing: Boolean) {
-        while (!done && (track < 0 || muxing)) {
+    private fun drain() {
+        while (!done) {
             val index = codec.dequeueOutputBuffer(info, 0)
-            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { track = muxer.addTrack(codec.outputFormat); continue }
+            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                output = codec.outputFormat
+                Streamer.audioFormat(codec.outputFormat)
+                continue
+            }
             if (index < 0) return
-            if (muxing && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+            if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                 last = maxOf(info.presentationTimeUs, last + 1)
                 info.presentationTimeUs = last
-                muxer.writeSampleData(track, codec.getOutputBuffer(index)!!, info)
+                onData(codec.getOutputBuffer(index)!!, info)
             }
             done = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
             codec.releaseOutputBuffer(index, false)

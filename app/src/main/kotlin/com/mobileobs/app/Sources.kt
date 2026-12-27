@@ -107,14 +107,7 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
     Section("Трансформация") { TransformPanel(l, ::save) }
     if (l.locked) return
     if (l.type == LayerType.SCREEN && l.content.isNotEmpty()) Section("Приложение") {
-        val open by SceneBus.gateOpen.collectAsStateWithLifecycle()
-        Text("Захватывается весь экран, в сцену попадает только ${l.name}.")
-        Button({
-            context.startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
-        }) { Text("Разрешить доступ к использованию") }
-        if (!com.mobileobs.media.AppGate.allowed(context)) Text("Без этого разрешения вместо приложения будет пусто",
-            color = MaterialTheme.colorScheme.error)
-        else if (!open) Text("Приложение не открыто: держится последний кадр")
+        Text("Источник захвата (весь экран или приложение) выбирается на вкладке Recording. Подсказка: ${l.name}")
     }
     if (l.type == LayerType.TEXT) Section("Текст") {
         var text by remember(l.id) { mutableStateOf(l.content) }
