@@ -34,9 +34,19 @@ fun RecordingPanel(vm: StudioViewModel) {
             Recorder.state.value = Recorder.state.value.copy(message = "Захват экрана отклонён")
         }
     }
-    fun ask() = capture.launch(
-        context.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(),
-    )
+    val whole = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+    if (android.os.Build.VERSION.SDK_INT >= 34) androidx.compose.foundation.layout.Row {
+        androidx.compose.material3.FilterChip(whole.value, { whole.value = true }, { androidx.compose.material3.Text("Весь экран") })
+        androidx.compose.material3.FilterChip(!whole.value, { whole.value = false }, { androidx.compose.material3.Text("Приложение") })
+    }
+    fun ask() {
+        val manager = context.getSystemService(MediaProjectionManager::class.java)
+        capture.launch(
+            if (android.os.Build.VERSION.SDK_INT >= 34 && whole.value) manager.createScreenCaptureIntent(
+                android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay(),
+            ) else manager.createScreenCaptureIntent(),
+        )
+    }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         ask()
     }

@@ -13,6 +13,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -78,9 +80,12 @@ private fun Layer.drawn(cw: Float, ch: Float, src: Pair<Int, Int>?): Offset {
     if (type == LayerType.CAMERA) {
         return cameraBox(shape, fill, box.x, box.y, src?.first ?: 0, src?.second ?: 0).let { Offset(it.first, it.second) }
     }
-    if ((type != LayerType.IMAGE && type != LayerType.TEXT) || src == null || src.first == 0) return box
-    val s = min(box.x / src.first, box.y / src.second)
-    return Offset(src.first * s, src.second * s)
+    val media = type == LayerType.IMAGE || type == LayerType.SCREEN || type == LayerType.BANNER
+    if (!media || scale != 0 || src == null || src.first == 0) return box
+    val sw = src.first * (1 - cropL - cropR)
+    val sh = src.second * (1 - cropT - cropB)
+    val s = min(box.x / sw, box.y / sh)
+    return Offset(sw * s, sh * s)
 }
 
 private fun Layer.scaled(f: Float): Layer {
@@ -110,8 +115,12 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
         scaledSize(m.widthPixels, m.heightPixels, 720)
     }
     val touch = with(LocalDensity.current) { 28.dp.toPx() }
-    Box(modifier.padding(12.dp), contentAlignment = Alignment.Center) {
-        Box(Modifier.aspectRatio(size.first.toFloat() / size.second)) {
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var shift by remember { mutableStateOf(Offset.Zero) }
+    var moveStage by remember { mutableStateOf(false) }
+    Box(modifier.padding(12.dp).clipToBounds(), contentAlignment = Alignment.Center) {
+        Box(Modifier.aspectRatio(size.first.toFloat() / size.second)
+            .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = shift.x, translationY = shift.y)) {
             key(size) {
                 AndroidView({ ScenePreviewView(it, size.first, size.second) }, Modifier.fillMaxSize())
             }
@@ -139,6 +148,7 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
                         if (layer != null) mode = Mode.MOVE
                     }
                     var l = layer ?: return@awaitEachGesture
+                    var raw = l // положение без привязки, чтобы объект не «залипал»
                     var changed = false
                     var multi = false
                     while (true) {
@@ -148,6 +158,7 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
                         val change = pressed.first()
                         val now = change.position
                         val before = change.previousPosition
+                        if (mode != Mode.MOVE || pressed.size > 1) raw = l
                         val next = if (pressed.size > 1) {
                             multi = true
                             val pan = event.calculatePan()
@@ -156,14 +167,15 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
                                     r = angle(it.rotation + event.calculateRotation())) }
                         } else if (multi) l else when (mode) {
                             Mode.MOVE -> change.positionChange().let {
-                                l.transformed(x = l.x + it.x / cw, y = l.y + it.y / ch)
+                                raw = raw.transformed(x = raw.x + it.x / cw, y = raw.y + it.y / ch)
+                                l.transformed(x = snap(raw.x, raw.w), y = snap(raw.y, raw.h))
                             }
                             Mode.ROTATE -> {
                                 val c = l.center(cw, ch)
                                 val d = atan2(now.y - c.y, now.x - c.x) - atan2(before.y - c.y, before.x - c.x)
                                 l.transformed(r = angle(l.rotation + Math.toDegrees(d.toDouble()).toFloat()))
                             }
-                            Mode.RESIZE -> if (l.type == LayerType.IMAGE || l.type == LayerType.TEXT) {
+                            Mode.RESIZE -> if ((l.type == LayerType.IMAGE || l.type == LayerType.BANNER) && l.scale == 0) {
                                 val old = local(l, before).getDistance()
                                 if (old > 1f) l.scaled(local(l, now).getDistance() / old) else l
                             } else {
@@ -186,6 +198,13 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
                     if (changed) vm.saveLayer(l)
                 }
             }) {
+                val w = this.size.width
+                val h = this.size.height
+                val active = shown.find { it.id == selected }
+                val onX = active != null && abs(active.x + active.w / 2 - .5f) < .001f
+                val onY = active != null && abs(active.y + active.h / 2 - .5f) < .001f
+                drawLine(if (onX) Color.Yellow else Color(0x55FFFFFF), Offset(w / 2, 0f), Offset(w / 2, h))
+                drawLine(if (onY) Color.Yellow else Color(0x55FFFFFF), Offset(0f, h / 2), Offset(w, h / 2))
                 val l = shown.find { it.id == selected && it.visible } ?: return@Canvas
                 val c = l.center(this.size.width, this.size.height)
                 val half = l.drawn(this.size.width, this.size.height, sizes[l.id]) / 2f
@@ -199,6 +218,16 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
                     drawCircle(Color.Cyan, 9.dp.toPx(), knob)
                 }
             }
+        }
+        if (moveStage) Box(Modifier.matchParentSize().pointerInput(Unit) {
+            detectTransformGestures { _, pan, z, _ ->
+                zoom = (zoom * z).coerceIn(1f, 4f)
+                shift = if (zoom == 1f) Offset.Zero else shift + pan
+            }
+        })
+        Row(Modifier.align(Alignment.BottomEnd)) {
+            FilterChip(moveStage, { moveStage = !moveStage }, { Text("✋ Холст") })
+            TextButton({ zoom = 1f; shift = Offset.Zero }) { Text("100%") }
         }
     }
 }

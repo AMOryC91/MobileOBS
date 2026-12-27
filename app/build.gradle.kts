@@ -12,8 +12,8 @@ android {
         applicationId = "com.mobileobs.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.4.2"
+        versionCode = 11
+        versionName = "0.5.2"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

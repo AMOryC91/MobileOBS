@@ -19,7 +19,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.flow.MutableStateFlow
 
-object SceneBus { val layers = MutableStateFlow<List<Layer>>(emptyList())
+object SceneBus {
+    val frameSize = MutableStateFlow(1280 to 720)
+    val screenSize = MutableStateFlow(0 to 0) val layers = MutableStateFlow<List<Layer>>(emptyList())
     /** Размеры исходных картинок слоёв: нужны редактору для рамки выделения. */
     val sizes = MutableStateFlow<Map<Long, Pair<Int, Int>>>(emptyMap())
 }
@@ -143,12 +145,6 @@ internal class Compositor(private val context: Context, target: Surface, private
     private fun bitmap(layer: Layer): Bitmap? = runCatching {
         when (layer.type) {
             LayerType.COLOR -> Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(layer.color) }
-            LayerType.TEXT -> {
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 96f; color = layer.color }
-                val width = paint.measureText(layer.content).toInt().coerceIn(1, 2048)
-                Bitmap.createBitmap(width, 120, Bitmap.Config.ARGB_8888)
-                    .also { Canvas(it).drawText(layer.content, 0f, 96f, paint) }
-            }
             LayerType.IMAGE -> ImageDecoder.decodeBitmap(
                 ImageDecoder.createSource(context.contentResolver, Uri.parse(layer.content)),
             ) { decoder, info, _ ->
@@ -156,11 +152,66 @@ internal class Compositor(private val context: Context, target: Surface, private
                 val side = maxOf(info.size.width, info.size.height)
                 decoder.setTargetSampleSize(maxOf(1, side / 1280))
             }
-            LayerType.SCREEN, LayerType.CAMERA -> null
+            LayerType.SCREEN, LayerType.CAMERA, LayerType.TEXT, LayerType.BANNER -> null
         }
     }.getOrNull()
 
+    private var screenSize = w to h
+    private val gifs = mutableMapOf<String, Pair<Int, Anim>?>()
+
+    private val videos = mutableMapOf<String, Video?>()
+    private val videoProgram by lazy {
+        program(
+            "#extension GL_OES_EGL_image_external : require\nprecision mediump float;" +
+                "uniform samplerExternalOES s; uniform float a,key,tol,soft; varying vec2 v;" +
+                "void main(){ vec4 c=texture2D(s,v);" +
+                "if(key>.5) c*=smoothstep(tol,tol+soft+.001,distance(c.rgb,vec3(0.,1.,0.)));" +
+                "gl_FragColor=c*a; }",
+        )
+    }
+
+    private fun report(layer: Layer, width: Int, height: Int) {
+        if (preview && SceneBus.sizes.value[layer.id] != (width to height)) {
+            SceneBus.sizes.value += layer.id to (width to height)
+        }
+    }
+
+    private fun banner(layer: Layer) {
+        val key = "${layer.id}|${layer.content}"
+        val isVideo = key in videos ||
+            context.contentResolver.getType(Uri.parse(layer.content))?.startsWith("video/") == true
+        if (isVideo) {
+            if (key !in videos) {
+                val id = texture(OES)
+                videos[key] = runCatching { Video(context, layer.content, id) }
+                    .onFailure { GLES20.glDeleteTextures(1, intArrayOf(id), 0) }.getOrNull()
+            }
+            val video = videos[key] ?: return report(layer, 0, 0)
+            report(layer, video.width, video.height)
+            video.update(layer)
+            if (layer.visible) {
+                quad(layer, videoProgram, OES, video.textureId, video.matrix, video.width, video.height)
+            }
+            return
+        }
+        if (key !in gifs) gifs[key] = Anim.load(context, layer.content)?.let { texture(GLES20.GL_TEXTURE_2D) to it }
+        val (id, anim) = gifs[key] ?: return report(layer, 0, 0)
+        val bitmap = anim.bitmap
+        report(layer, bitmap.width, bitmap.height)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+        if (anim.advance(layer)) GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+        if (layer.visible) {
+            quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, id, identity, bitmap.width, bitmap.height)
+        }
+    }
+
     fun draw() {
+        if (preview) SceneBus.frameSize.value = w to h
+        val source = SceneBus.screenSize.value.takeIf { it.first > 0 } ?: (w to h)
+        if (source != screenSize) {
+            screenSize = source
+            if (!preview) surfaceTexture.setDefaultBufferSize(source.first, source.second)
+        }
         surfaceTexture.updateTexImage()
         surfaceTexture.getTransformMatrix(screenMatrix)
         GLES20.glViewport(0, 0, w, h)
@@ -179,9 +230,10 @@ internal class Compositor(private val context: Context, target: Surface, private
         CameraHub.want(context, layers.lastOrNull { it.type == LayerType.CAMERA && it.visible }?.content)
         for (layer in layers) {
             if (layer.type == LayerType.SCREEN) {
+                if (preview && SceneBus.sizes.value[layer.id] != source) SceneBus.sizes.value += layer.id to source
                 if (!layer.visible) continue
-                if (preview) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, placeholder, identity, 0, 0)
-                else quad(layer, screenProgram, OES, screenId, screenMatrix, 0, 0)
+                if (preview) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, placeholder, identity, source.first, source.second)
+                else quad(layer, screenProgram, OES, screenId, screenMatrix, source.first, source.second)
                 continue
             }
             if (layer.type == LayerType.CAMERA) {
@@ -192,10 +244,14 @@ internal class Compositor(private val context: Context, target: Surface, private
                 }
                 continue
             }
-            val key = "${layer.type}|${layer.color}|${layer.content}"
+            if (layer.type == LayerType.BANNER) { banner(layer); continue }
+            val boxW = (layer.w * w).toInt()
+            val boxH = (layer.h * h).toInt()
+            val key = if (layer.type != LayerType.TEXT) "${layer.type}|${layer.color}|${layer.content}"
+            else "$boxW|$boxH|" + layer.copy(id = 0, name = "", x = 0f, y = 0f, rotation = 0f, alpha = 1f, order = 0)
             used.add(key)
             val cached = textures.getOrPut(key) {
-                val image = bitmap(layer)
+                val image = if (layer.type == LayerType.TEXT) textBitmap(layer, boxW, boxH, h) else bitmap(layer)
                 if (image == null) Triple(0, 0, 0) else {
                     val id = texture(GLES20.GL_TEXTURE_2D)
                     GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, image, 0)
@@ -205,6 +261,13 @@ internal class Compositor(private val context: Context, target: Surface, private
             val (id, bw, bh) = cached
             if (preview && SceneBus.sizes.value[layer.id] != (bw to bh)) SceneBus.sizes.value += layer.id to (bw to bh)
             if (layer.visible && id != 0) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, id, identity, bw, bh)
+        }
+        val banners = layers.filter { it.type == LayerType.BANNER }.map { "${it.id}|${it.content}" }
+        (gifs.keys - banners.toSet()).toList().forEach { key ->
+            gifs.remove(key)?.let { GLES20.glDeleteTextures(1, intArrayOf(it.first), 0) }
+        }
+        (videos.keys - banners.toSet()).toList().forEach { key ->
+            videos.remove(key)?.let { it.release(); GLES20.glDeleteTextures(1, intArrayOf(it.textureId), 0) }
         }
         (textures.keys - used).forEach { key ->
             textures.remove(key)?.let { GLES20.glDeleteTextures(1, intArrayOf(it.first), 0) }
@@ -216,10 +279,13 @@ internal class Compositor(private val context: Context, target: Surface, private
     private fun quad(layer: Layer, program: Int, target: Int, id: Int, matrix: FloatArray, bw: Int, bh: Int) {
         var width = layer.w * w
         var height = layer.h * h
-        if (layer.type != LayerType.COLOR && layer.type != LayerType.CAMERA && bw > 0) { // вписываем с сохранением пропорций
-            val scale = minOf(width / bw, height / bh)
-            width = bw * scale
-            height = bh * scale
+        val media = layer.type == LayerType.IMAGE || layer.type == LayerType.SCREEN || layer.type == LayerType.BANNER
+        val srcW = bw * (1 - layer.cropL - layer.cropR)
+        val srcH = bh * (1 - layer.cropT - layer.cropB)
+        if (media && layer.scale == 0 && bw > 0) { // вписываем с сохранением пропорций
+            val scale = minOf(width / srcW, height / srcH)
+            width = srcW * scale
+            height = srcH * scale
         }
         val isCamera = layer.type == LayerType.CAMERA
         if (isCamera) cameraBox(layer.shape, layer.fill, width, height, bw, bh).let { width = it.first; height = it.second }
@@ -252,6 +318,24 @@ internal class Compositor(private val context: Context, target: Surface, private
                 uv[i + 1] = v + .5f
             }
         }
+        if (media && bw > 0) { // обрезка, Fill и сдвиг внутри рамки
+            var kx = 1f
+            var ky = 1f
+            if (layer.scale == 1) {
+                val k = maxOf(width / srcW, height / srcH)
+                kx = width / (srcW * k)
+                ky = height / (srcH * k)
+            }
+            val oes = target == OES
+            for (i in 0 until 8 step 2) {
+                val u = .5f + (uv[i] - .5f) * kx + layer.panX * (1 - kx) / 2
+                val top = if (oes) 1 - uv[i + 1] else uv[i + 1]
+                val t = .5f + (top - .5f) * ky + layer.panY * (1 - ky) / 2
+                uv[i] = layer.cropL + u * (1 - layer.cropL - layer.cropR)
+                val y = layer.cropT + t * (1 - layer.cropT - layer.cropB)
+                uv[i + 1] = if (oes) 1 - y else y
+            }
+        }
         GLES20.glUseProgram(program)
         GLES20.glBindTexture(target, id)
         (listOf("p" to points, "t" to uv) + if (isCamera) listOf("q" to corners) else emptyList()).forEach { (name, data) ->
@@ -280,6 +364,7 @@ internal class Compositor(private val context: Context, target: Surface, private
     }
 
     fun release() {
+        videos.values.forEach { it?.release() }
         cameraActive(false)
         camera.release()
         cameraTexture.release()

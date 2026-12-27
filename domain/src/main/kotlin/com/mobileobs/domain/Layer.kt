@@ -2,7 +2,7 @@ package com.mobileobs.domain
 
 import kotlinx.coroutines.flow.Flow
 
-enum class LayerType { SCREEN, COLOR, TEXT, IMAGE, CAMERA }
+enum class LayerType { SCREEN, COLOR, TEXT, IMAGE, CAMERA, BANNER }
 
 /** Видимый размер камеры. shape: 0 прямоугольник, 1 скруглённый, 2 квадрат, 3 круг. */
 fun cameraBox(shape: Int, fill: Boolean, w: Float, h: Float, sw: Int, sh: Int): Pair<Float, Float> = when {
@@ -21,6 +21,12 @@ data class Layer(
     val chroma: Boolean = false, val tolerance: Float = 0.45f, val smooth: Float = 0.1f,
     val shape: Int = 0, val radius: Float = 0.15f, val border: Float = 0f, val fill: Boolean = true,
     val turn: Int = 0, val mirrorPreview: Boolean = false, val mirrorRecord: Boolean = false,
+    val scale: Int = 0, val textSize: Float = 0.08f, val align: Int = 0, val spacing: Float = 1f,
+    val bold: Boolean = false, val italic: Boolean = false, val font: Int = 0, val bg: Int = 0,
+    val outline: Boolean = false, val shadow: Boolean = false,
+    val loop: Boolean = true, val speed: Float = 1f, val paused: Boolean = false,
+    val cropL: Float = 0f, val cropT: Float = 0f, val cropR: Float = 0f, val cropB: Float = 0f,
+    val panX: Float = 0f, val panY: Float = 0f, val paraGap: Float = 0f,
 )
 
 fun Layer.transformed(x: Float = this.x, y: Float = this.y, w: Float = this.w, h: Float = this.h, r: Float = rotation) =

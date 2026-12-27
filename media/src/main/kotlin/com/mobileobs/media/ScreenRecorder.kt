@@ -57,6 +57,11 @@ internal class ScreenRecorder(
         var info = ""
         val callback = object : MediaProjection.Callback() {
             override fun onStop() { stopRequested = true }
+            override fun onCapturedContentResize(width: Int, height: Int) {
+                val (cw, ch) = scaledSize(width, height, settings.height)
+                SceneBus.screenSize.value = cw to ch
+                display?.resize(cw, ch, context.resources.displayMetrics.densityDpi)
+            }
         }
         try {
             projection.registerCallback(callback, Handler(Looper.getMainLooper()))
@@ -86,6 +91,7 @@ internal class ScreenRecorder(
             enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             surface = enc.createInputSurface()
             enc.start()
+            SceneBus.screenSize.value = w to h
             val compositor = Compositor(context, surface, w, h)
             gl = compositor
             val values = ContentValues().apply {
