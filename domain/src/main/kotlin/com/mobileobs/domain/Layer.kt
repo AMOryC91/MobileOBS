@@ -27,6 +27,7 @@ data class Layer(
     val loop: Boolean = true, val speed: Float = 1f, val paused: Boolean = false,
     val cropL: Float = 0f, val cropT: Float = 0f, val cropR: Float = 0f, val cropB: Float = 0f,
     val panX: Float = 0f, val panY: Float = 0f, val paraGap: Float = 0f,
+    val lockAspect: Boolean = false,
 )
 
 fun Layer.transformed(x: Float = this.x, y: Float = this.y, w: Float = this.w, h: Float = this.h, r: Float = rotation) =

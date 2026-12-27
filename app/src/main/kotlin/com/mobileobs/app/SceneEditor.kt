@@ -94,6 +94,36 @@ private fun Layer.scaled(f: Float): Layer {
     return transformed(x = x + (w - nw) / 2, y = y + (h - nh) / 2, w = nw, h = nh)
 }
 
+private val handles = listOf(-1 to -1, 1 to -1, 1 to 1, -1 to 1, 0 to -1, 1 to 0, 0 to 1, -1 to 0)
+
+/** Перед свободным растяжением: рамка = видимой картинке, чтобы не было скачка и искажения. */
+private fun Layer.freeResize(cw: Float, ch: Float, src: Pair<Int, Int>?): Layer {
+    if (lockAspect) return this
+    val media = type == LayerType.IMAGE || type == LayerType.SCREEN || type == LayerType.BANNER
+    val camera = type == LayerType.CAMERA && (shape >= 2 || !fill)
+    if (!(media && scale == 0) && !camera) return this
+    val d = drawn(cw, ch, src)
+    val box = transformed(x = x + (w - d.x / cw) / 2, y = y + (h - d.y / ch) / 2, w = d.x / cw, h = d.y / ch)
+    return if (media) box.copy(scale = 1)
+    else box.copy(fill = true, shape = if (shape == 3) 1 else if (shape == 2) 0 else shape,
+        radius = if (shape == 3) 0.5f else radius)
+}
+
+/** hx, hy: какой маркер тянут (-1, 0, 1). Противоположная сторона остаётся на месте. */
+private fun Layer.resized(hx: Int, hy: Int, delta: Offset, cw: Float, ch: Float): Layer {
+    val d = rotate(delta, -rotation)
+    var nw = (w + d.x * hx / cw).coerceIn(0.05f, 2f)
+    var nh = (h + d.y * hy / ch).coerceIn(0.05f, 2f)
+    if (lockAspect) {
+        val f = (if (hx != 0 && hy != 0) (nw / w + nh / h) / 2 else if (hx != 0) nw / w else nh / h)
+            .coerceAtLeast(max(0.05f / w, 0.05f / h)).coerceAtMost(min(2f / w, 2f / h))
+        nw = w * f
+        nh = h * f
+    }
+    val shift = rotate(Offset(hx * (nw - w) * cw / 2, hy * (nh - h) * ch / 2), rotation)
+    return transformed(x = x + (w - nw) / 2 + shift.x / cw, y = y + (h - nh) / 2 + shift.y / ch, w = nw, h = nh)
+}
+
 private fun angle(a: Float) = ((a + 540f) % 360f) - 180f
 
 @Composable
@@ -132,11 +162,18 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
                     fun local(l: Layer, p: Offset) = rotate(p - l.center(cw, ch), -l.rotation)
                     var layer = latest.find { it.id == current && it.visible }
                     var mode = Mode.NONE
+                    var handle = 0 to 0
                     layer?.takeIf { !it.locked }?.let { l ->
                         val half = l.drawn(cw, ch, sizes[l.id]) / 2f
                         val p = local(l, down.position)
                         if ((p - Offset(0f, -half.y - touch * 1.5f)).getDistance() < touch) mode = Mode.ROTATE
-                        else if ((Offset(abs(p.x), abs(p.y)) - half).getDistance() < touch) mode = Mode.RESIZE
+                        else {
+                            fun distance(it: Pair<Int, Int>) = (p - Offset(it.first * half.x, it.second * half.y)).getDistance()
+                            handle = handles.minBy { distance(it) }
+                            // Середина элемента всегда двигает, даже если он маленький
+                            val middle = abs(p.x) < half.x / 2 && abs(p.y) < half.y / 2
+                            if (distance(handle) < touch && !middle) mode = Mode.RESIZE
+                        }
                     }
                     if (mode == Mode.NONE) {
                         layer = latest.lastOrNull { l ->
@@ -175,15 +212,8 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
                                 val d = atan2(now.y - c.y, now.x - c.x) - atan2(before.y - c.y, before.x - c.x)
                                 l.transformed(r = angle(l.rotation + Math.toDegrees(d.toDouble()).toFloat()))
                             }
-                            Mode.RESIZE -> if ((l.type == LayerType.IMAGE || l.type == LayerType.BANNER) && l.scale == 0) {
-                                val old = local(l, before).getDistance()
-                                if (old > 1f) l.scaled(local(l, now).getDistance() / old) else l
-                            } else {
-                                val p = local(l, now)
-                                val nw = (abs(p.x) * 2 / cw).coerceIn(0.05f, 2f)
-                                val nh = (abs(p.y) * 2 / ch).coerceIn(0.05f, 2f)
-                                l.transformed(x = l.x + (l.w - nw) / 2, y = l.y + (l.h - nh) / 2, w = nw, h = nh)
-                            }
+                            Mode.RESIZE -> l.freeResize(cw, ch, SceneBus.sizes.value[l.id])
+                                .resized(handle.first, handle.second, now - before, cw, ch)
                             Mode.NONE -> l
                         }
                         if (next != l) {
@@ -212,7 +242,7 @@ private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sele
                 val corners = listOf(at(-half.x, -half.y), at(half.x, -half.y), at(half.x, half.y), at(-half.x, half.y))
                 corners.indices.forEach { drawLine(Color.Cyan, corners[it], corners[(it + 1) % 4], 2.dp.toPx()) }
                 if (!l.locked) {
-                    corners.forEach { drawCircle(Color.White, 7.dp.toPx(), it) }
+                    handles.forEach { (sx, sy) -> drawCircle(Color.White, 7.dp.toPx(), at(sx * half.x, sy * half.y)) }
                     val knob = at(0f, -half.y - touch * 1.5f)
                     drawLine(Color.Cyan, at(0f, -half.y), knob, 2.dp.toPx())
                     drawCircle(Color.Cyan, 9.dp.toPx(), knob)

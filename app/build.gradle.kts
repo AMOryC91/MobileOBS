@@ -12,8 +12,17 @@ android {
         applicationId = "com.mobileobs.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.5.4"
+        versionCode = 14
+        versionName = "0.5.5"
+    }
+    // Постоянный ключ: обновления ставятся поверх. Не удалять и не заменять.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("mobileobs.keystore")
+            storePassword = "mobileobs"
+            keyAlias = "mobileobs"
+            keyPassword = "mobileobs"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

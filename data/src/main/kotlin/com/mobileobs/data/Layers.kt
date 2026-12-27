@@ -41,6 +41,7 @@ private fun Layer.entity() = LayerEntity(id, sceneId, JSONObject()
     .put("bold", bold).put("italic", italic).put("font", font).put("bg", bg).put("outline", outline)
     .put("shadow", shadow).put("loop", loop).put("speed", speed.toDouble()).put("paused", paused)
     .put("cropL", cropL.toDouble()).put("cropT", cropT.toDouble()).put("cropR", cropR.toDouble()).put("cropB", cropB.toDouble()).put("panX", panX.toDouble()).put("panY", panY.toDouble()).put("paraGap", paraGap.toDouble())
+    .put("lockAspect", lockAspect)
     .put("turn", turn).put("mirrorPreview", mirrorPreview).put("mirrorRecord", mirrorRecord).toString())
 
 private fun LayerEntity.layer(): Layer {
@@ -58,6 +59,7 @@ private fun LayerEntity.layer(): Layer {
         font = j.optInt("font"), bg = j.optInt("bg"), outline = j.optBoolean("outline"),
         shadow = j.optBoolean("shadow"), loop = j.optBoolean("loop", true),
         speed = j.optDouble("speed", 1.0).toFloat(), paused = j.optBoolean("paused"),
+        lockAspect = j.optBoolean("lockAspect"),
         cropL = j.optDouble("cropL", 0.0).toFloat(), cropT = j.optDouble("cropT", 0.0).toFloat(), cropR = j.optDouble("cropR", 0.0).toFloat(), cropB = j.optDouble("cropB", 0.0).toFloat(), panX = j.optDouble("panX", 0.0).toFloat(), panY = j.optDouble("panY", 0.0).toFloat(), paraGap = j.optDouble("paraGap", 0.0).toFloat(),
     )
 }

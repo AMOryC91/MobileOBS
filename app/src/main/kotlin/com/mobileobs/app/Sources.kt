@@ -168,6 +168,23 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
         Property("Скорость", l.speed, 0.25f..3f) { save(l.copy(speed = it)) }
     }
     Section("Вид") {
+        val frame by SceneBus.frameSize.collectAsStateWithLifecycle()
+        FilterChip(l.lockAspect, { save(l.copy(lockAspect = !l.lockAspect)) }, { Text("🔗 Сохранять пропорции") })
+        fun resize(w: Float, h: Float) = save(l.transformed(w = w, h = h))
+        Property("Ширина", l.w, 0.05f..2f) { resize(it, if (l.lockAspect) l.h * it / l.w else l.h) }
+        Property("Высота", l.h, 0.05f..2f) { resize(if (l.lockAspect) l.w * it / l.h else l.w, it) }
+        TextButton({
+            val src = sizes[l.id]
+            val media = l.type == LayerType.IMAGE || l.type == LayerType.SCREEN || l.type == LayerType.BANNER
+            val (w, h) = if (media && src != null && src.first > 0) {
+                val k = minOf(1f, frame.first.toFloat() / src.first, frame.second.toFloat() / src.second)
+                src.first * k / frame.first to src.second * k / frame.second
+            } else if (l.type == LayerType.TEXT) 0.8f to 0.25f
+            else if (l.type == LayerType.CAMERA) 0.35f to 0.35f
+            else 1f to 1f
+            save(l.copy(x = (1 - w) / 2, y = (1 - h) / 2, w = w, h = h, rotation = 0f, scale = 0,
+                cropL = 0f, cropT = 0f, cropR = 0f, cropB = 0f))
+        }) { Text("Сбросить размер") }
         TextButton({ save(l.copy(x = 0f, y = 0f, w = 1f, h = 1f, rotation = 0f)) }) { Text("На всю сцену") }
         Property("Непрозрачность", l.alpha, 0f..1f) { save(l.copy(alpha = it)) }
         if (l.type == LayerType.IMAGE || l.type == LayerType.BANNER) {
