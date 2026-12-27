@@ -21,7 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 object SceneBus {
     val frameSize = MutableStateFlow(1280 to 720)
-    val screenSize = MutableStateFlow(0 to 0) val layers = MutableStateFlow<List<Layer>>(emptyList())
+    val screenSize = MutableStateFlow(0 to 0)
+    val layers = MutableStateFlow<List<Layer>>(emptyList())
     /** Размеры исходных картинок слоёв: нужны редактору для рамки выделения. */
     val sizes = MutableStateFlow<Map<Long, Pair<Int, Int>>>(emptyMap())
 }
