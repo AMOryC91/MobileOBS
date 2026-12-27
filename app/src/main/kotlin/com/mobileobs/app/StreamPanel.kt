@@ -94,16 +94,16 @@ fun StreamPanel(vm: StudioViewModel) {
         }
         if (maxWidth >= 840.dp) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             preview(Modifier.weight(1f))
-            Column(Modifier.width(380.dp)) { StreamSettings() }
+            Column(Modifier.width(380.dp)) { StreamSettings(vm) }
         } else Column {
             preview(Modifier.fillMaxWidth())
-            StreamSettings()
+            StreamSettings(vm)
         }
     }
 }
 
 @Composable
-private fun StreamSettings() {
+private fun StreamSettings(vm: StudioViewModel) {
     val context = LocalContext.current
     var profiles by remember { mutableStateOf(load(context)) }
     var p by remember { mutableStateOf(profiles.firstOrNull() ?: Profile("YouTube", YOUTUBE, "", 5, 5)) }
