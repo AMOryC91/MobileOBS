@@ -36,6 +36,9 @@ fun loadOutput(context: Context) {
     SceneBus.directCapture.value = p.getBoolean("direct", false)
 }
 
+fun setOrientation(context: Context, value: Orientation) =
+    save(context, SceneBus.output.value.copy(orientation = value))
+
 private fun save(context: Context, o: OutputSettings) {
     SceneBus.output.value = o
     prefs(context).edit().putInt("orientation", o.orientation.ordinal).putInt("backdrop", o.backdrop.ordinal)

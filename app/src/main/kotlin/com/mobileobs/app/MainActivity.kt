@@ -10,6 +10,7 @@ import dagger.hilt.android.HiltAndroidApp
 import com.mobileobs.domain.LayerRepository
 import com.mobileobs.domain.SceneRepository
 import com.mobileobs.media.SceneBus
+import com.mobileobs.media.Voice
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +30,8 @@ class ObsApp : Application() {
     override fun onCreate() {
         super.onCreate()
         loadOutput(this)
+        Voice.settings.value = loadVoice(this)
+        scope.launch { Voice.settings.collect { saveVoice(this@ObsApp, it) } }
         // Один источник слоёв сцены для захвата: работает и без открытого экрана приложения
         scope.launch {
             sceneRepo.activeSceneId

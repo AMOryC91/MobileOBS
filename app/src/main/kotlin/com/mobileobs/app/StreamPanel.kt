@@ -4,7 +4,27 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import androidx.compose.foundation.horizontalScroll
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.os.Build
+import android.os.PersistableBundle
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.viewinterop.AndroidView
+import com.mobileobs.core.Good
+import com.mobileobs.core.Warn
+import com.mobileobs.domain.Orientation
+import com.mobileobs.media.ScenePreviewView
+import com.mobileobs.media.Voice
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
@@ -85,150 +105,382 @@ private fun store(context: Context, profiles: List<Profile>) {
 private const val YOUTUBE = "rtmps://a.rtmps.youtube.com:443/live2"
 private const val TWITCH = "rtmp://live.twitch.tv/app"
 
+private fun clock(seconds: Long) = "%02d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+
+private fun copy(context: Context, text: String, secret: Boolean) {
+    val clip = ClipData.newPlainText("RTMP", text)
+    if (secret && Build.VERSION.SDK_INT >= 33) clip.description.extras =
+        PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+}
+
+private fun unique(name: String, taken: List<String>): String {
+    if (name !in taken) return name
+    var n = 2
+    while ("$name ($n)" in taken) n++
+    return "$name ($n)"
+}
+
 @Composable
 fun StreamPanel(vm: StudioViewModel) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("stream", 0) }
-    var profiles by remember { mutableStateOf(load(context)) }
-    var p by remember {
-        mutableStateOf(
-            profiles.firstOrNull { it.name == prefs.getString("last", null) }
-                ?: profiles.firstOrNull() ?: Profile("YouTube", YOUTUBE, "", 5, 5),
-        )
+    var profiles by remember {
+        mutableStateOf(load(context).ifEmpty { listOf(Profile("YouTube", YOUTUBE, "", 5, 5)) })
     }
-    var visible by remember { mutableStateOf(false) }
+    var index by remember {
+        mutableIntStateOf(profiles.indexOfFirst { it.name == prefs.getString("last", null) }.coerceAtLeast(0))
+    }
+    val p = profiles[index.coerceIn(0, profiles.lastIndex)]
+    // Сохраняем только после правки: неудачное чтение не должно затереть старые профили
+    var changes by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
+    fun persist() {
+        runCatching {
+            store(context, profiles)
+            prefs.edit().putString("last", profiles[index.coerceIn(0, profiles.lastIndex)].name).apply()
+        }.onFailure { message = "Не удалось сохранить: ${it.javaClass.simpleName}" }
+    }
+    fun update(value: Profile) {
+        profiles = profiles.toMutableList().also { it[index] = value }
+        changes++
+    }
+    LaunchedEffect(changes) { if (changes > 0) { delay(400); persist() } }
+    DisposableEffect(Unit) { onDispose { if (changes > 0) persist() } }
+
+    var dialog by remember { mutableStateOf("") }
+    var visible by remember { mutableStateOf(false) }
+    var advanced by remember { mutableStateOf(false) }
+    var customUrl by remember { mutableStateOf("") }
     val state by Streamer.state.collectAsStateWithLifecycle()
     val running by RecordingService.running.collectAsStateWithLifecycle()
     val finishing by RecordingService.finishing.collectAsStateWithLifecycle()
+    val privacy by SceneBus.privacy.collectAsStateWithLifecycle()
+    val direct by SceneBus.directSession.collectAsStateWithLifecycle()
+    val output by SceneBus.output.collectAsStateWithLifecycle()
+    val voice by Voice.settings.collectAsStateWithLifecycle()
+    val hide = currentHideMode()
     val capture = rememberCapture(VideoSettings(p.height, p.fps, p.kbps), false, p.audio, p.gop) {
         Streamer.stop("Захват экрана отклонён")
     }
     val custom = p.url != YOUTUBE && p.url != TWITCH
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) { while (true) { now = SystemClock.elapsedRealtime(); delay(500) } }
+    val time = clock(if (state.active && state.since > 0) ((now - state.since) / 1000).coerceAtLeast(0) else 0)
 
-    val controls: @Composable () -> Unit = {
-        Button(
-            onClick = {
-                if (state.active) Streamer.stop() else {
+    fun add(profile: Profile) {
+        profiles = profiles + profile.copy(name = unique(profile.name, profiles.map { it.name }))
+        index = profiles.lastIndex
+        visible = false
+        changes++
+    }
+
+    val header: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(Icons.Rounded.Sensors, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f)) {
+                Text("Трансляция", style = MaterialTheme.typography.titleLarge)
+                Text("Настройка и управление прямой трансляцией (RTMP)", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Box {
+                var open by remember { mutableStateOf(false) }
+                OutlinedButton({ open = true }) { Icon(Icons.Rounded.Folder, null); Text(" Профили") }
+                DropdownMenu(open, { open = false }) {
+                    profiles.forEachIndexed { i, item ->
+                        DropdownMenuItem({ Text(item.name) }, { index = i; visible = false; open = false; changes++ })
+                    }
+                }
+            }
+            Button({ add(Profile("Новый профиль", "", "", 5, 5)); dialog = "rename" }) {
+                Icon(Icons.Rounded.Add, null); Text(" Создать профиль")
+            }
+        }
+    }
+
+    val left: @Composable ColumnScope.() -> Unit = {
+        Card {
+            val (pw, ph) = outputSize(360)
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f), contentAlignment = Alignment.Center) {
+                key(pw, ph) {
+                    AndroidView({ ScenePreviewView(it, pw, ph, composed = true) },
+                        Modifier.aspectRatio(pw.toFloat() / ph))
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
                     visible = false // ключ не должен попасть в эфир
-                    prefs.edit().putString("last", p.name).apply()
+                    persist()
                     Streamer.quality = StreamQuality(VideoSettings(p.height, p.fps, p.kbps), p.gop)
                     Streamer.start(p.url, p.key, p.retries, p.delay)
                     if (!running && Streamer.state.value.active) capture()
-                }
-            },
-            modifier = Modifier.fillMaxWidth().height(64.dp),
-            enabled = state.active || (!finishing && p.url.isNotBlank() && (custom || p.key.isNotBlank())),
-            colors = if (state.active) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-            else ButtonDefaults.buttonColors(),
-        ) { Text(if (state.active) "Stop Streaming" else "Start Streaming", style = MaterialTheme.typography.titleLarge) }
-        Statistics(state)
-        RecordingPanel(vm)
-    }
-
-    val preview: @Composable () -> Unit = {
-        OutputPreview(p.height)
-    }
-
-    val settings: @Composable () -> Unit = {
-        Text("Профиль", style = MaterialTheme.typography.titleMedium)
-        Chips(profiles.map { it.name to it }, p) { p = it }
-        Chips(listOf("YouTube" to p.copy(url = YOUTUBE), "Twitch" to p.copy(url = TWITCH),
-            "Custom RTMP" to p.copy(url = if (custom) p.url else "")), p) { p = it }
-        OutlinedTextField(p.name, { p = p.copy(name = it) }, Modifier.fillMaxWidth(),
-            label = { Text("Название профиля") }, singleLine = true)
-        OutlinedTextField(p.url, { p = p.copy(url = it) }, Modifier.fillMaxWidth(),
-            label = { Text("Server URL (rtmp:// или rtmps://)") }, singleLine = true)
-        if (custom) Text("Telegram: «Начать трансляцию» → «Другое приложение», скопируйте сюда Server URL и Stream Key.")
-        OutlinedTextField(p.key, { p = p.copy(key = it) }, Modifier.fillMaxWidth(),
-            label = { Text("Stream Key") }, singleLine = true,
-            visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = { TextButton({ visible = !visible }) { Text(if (visible) "Скрыть" else "Показать") } })
+                },
+                modifier = Modifier.weight(1f).height(60.dp).shadow(12.dp, MaterialTheme.shapes.large,
+                    ambientColor = MaterialTheme.colorScheme.primary, spotColor = MaterialTheme.colorScheme.primary),
+                shape = MaterialTheme.shapes.large,
+                enabled = !state.active && !finishing && p.url.isNotBlank() && (custom || p.key.isNotBlank()),
+            ) { Icon(Icons.Rounded.Sensors, null); Text("  Начать трансляцию", maxLines = 1) }
+            OutlinedButton({ Streamer.stop() }, Modifier.size(60.dp), enabled = state.active,
+                shape = MaterialTheme.shapes.large, contentPadding = PaddingValues(0.dp)) {
+                Icon(Icons.Rounded.Stop, "Остановить эфир")
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(12.dp).background(
+                if (state.live) Good else if (state.active) Warn else Color.Gray, CircleShape))
+            Text(if (state.live) "В эфире" else state.status, Modifier.weight(1f))
+            Icon(Icons.Rounded.Schedule, null, Modifier.size(18.dp))
+            Text(time)
+        }
+        if (state.error.isNotEmpty()) Text(state.error, color = MaterialTheme.colorScheme.error)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton({
-                message = runCatching {
-                    profiles = profiles.filter { it.name != p.name } + p
-                    store(context, profiles)
-                    prefs.edit().putString("last", p.name).apply()
-                    "Профиль сохранён"
-                }.getOrElse { "Не удалось сохранить: ${it.javaClass.simpleName}" }
-            }, enabled = p.name.isNotBlank()) { Text("Сохранить") }
-            TextButton({
-                runCatching { profiles = profiles.filter { it.name != p.name }; store(context, profiles) }
-                message = "Профиль удалён"
-            }) { Text("Удалить") }
-        }
-        val scope = rememberCoroutineScope()
-        TextButton({
-            val address = p.url
-            message = "Проверяю сервер…"
-            scope.launch {
-                val error = withContext(Dispatchers.IO) { checkRtmp(address) }
-                message = if (error == null) "RTMP handshake успешен. Ключ и публикация не проверялись."
-                else "Проверка не пройдена: $error"
+            Quick(Icons.Rounded.VisibilityOff, "Приватность", if (privacy) "Вкл" else "Выкл", privacy,
+                running && !direct) { SceneBus.privacy.value = !privacy }
+            Quick(Icons.Rounded.PictureInPicture, "Скрытие панели",
+                if (hide == HideMode.FREEZE) "Заморозка" else "Размытие", false) {
+                setHideMode(context, if (hide == HideMode.FREEZE) HideMode.BLUR else HideMode.FREEZE)
             }
-        }) { Text("Проверить сервер") }
-        if (message.isNotEmpty()) Text(message)
-
-        Text("Видео (применяется при следующем старте)", style = MaterialTheme.typography.titleMedium)
-        Chips(listOf("Low" to p.copy(height = 480, fps = 30, kbps = 1500),
-            "Medium" to p.copy(height = 720, fps = 30, kbps = 3000),
-            "High" to p.copy(height = 1080, fps = 30, kbps = 6000)), p) { p = it }
-        val metrics = context.resources.displayMetrics
-        val output by SceneBus.output.collectAsStateWithLifecycle()
-        val heights = remember(p.fps, output.orientation) {
-            listOf(480, 720, 1080, 1440, 2160).filter {
-                val (w, h) = canvasSize(it, output.orientation, metrics.widthPixels, metrics.heightPixels)
-                avcSupports(w, h, p.fps)
+            Quick(Icons.Rounded.Mic, "Войсченджер", if (voice.on) voice.preset.title else "Выкл", voice.on) {
+                dialog = "voice"
+            }
+            Quick(Icons.Rounded.BarChart, "Статистика", "Подробно", false) { dialog = "stats" }
+        }
+        Card {
+            Text("Статистика эфира", Modifier.padding(10.dp), style = MaterialTheme.typography.titleSmall)
+            HorizontalDivider()
+            val percent = state.droppedVideo * 100f / maxOf(1L, state.videoSent)
+            Row(Modifier.padding(8.dp)) {
+                Stat("Время эфира", time)
+                Stat("Битрейт", "${state.encoderBps / 1000} кбит/с")
+                Stat("FPS", "${state.fps}")
+                Stat("Потери кадров", "${state.droppedVideo} (%.1f%%)".format(percent))
             }
         }
-        Chips(heights.map { "${it}p" to p.copy(height = it) }, p) { p = it }
-        Chips(listOf(30, 60).map { "$it FPS" to p.copy(fps = it) }, p) { p = it }
-        Text("Bitrate: ${p.kbps} кбит/с")
-        Slider(p.kbps.toFloat(), { p = p.copy(kbps = it.toInt()) }, valueRange = 500f..20000f)
-        Chips(listOf(1, 2, 4).map { "Keyframe $it с" to p.copy(gop = it) }, p) { p = it }
-
-        OutputControls()
-
-        AudioSources()
-        Chips(listOf(96, 128, 192).map { "AAC $it" to p.copy(audio = it) }, p) { p = it }
-        if (running) Text("Битрейт AAC меняется только после остановки всего захвата.")
-
-        Text("Переподключение: попыток ${p.retries}")
-        Slider(p.retries.toFloat(), { p = p.copy(retries = it.toInt()) }, valueRange = 0f..20f)
-        Text("Начальная пауза: ${p.delay} с (дальше растёт до 30 с)")
-        Slider(p.delay.toFloat(), { p = p.copy(delay = it.toInt()) }, valueRange = 2f..30f)
     }
 
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth >= 720.dp) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { preview(); controls() }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { settings() }
-        } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { controls(); preview(); settings() }
+    val right: @Composable ColumnScope.() -> Unit = {
+        Card {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Профиль трансляции", style = MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Pick(p.name, profiles.indices.toList(), { profiles[it].name }, Modifier.weight(1f)) {
+                        index = it; visible = false; changes++
+                    }
+                    IconButton({ dialog = "rename" }) { Icon(Icons.Rounded.Edit, "Переименовать") }
+                    IconButton({ add(p) }) { Icon(Icons.Rounded.ContentCopy, "Копировать профиль") }
+                    IconButton({ dialog = "delete" }, enabled = profiles.size > 1) {
+                        Icon(Icons.Rounded.Delete, "Удалить", tint = if (profiles.size > 1)
+                            MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline)
+                    }
+                }
+                Text("Платформа / RTMP", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("YouTube" to YOUTUBE, "Twitch" to TWITCH, "Custom RTMP" to null).forEach { (label, url) ->
+                        val selected = if (url == null) custom else p.url == url
+                        FilterChip(selected, {
+                            if (custom) customUrl = p.url
+                            update(p.copy(url = url ?: if (custom) p.url else customUrl))
+                        }, { Text(label, maxLines = 1) }, Modifier.weight(1f).height(42.dp))
+                    }
+                }
+                OutlinedTextField(p.url, { update(p.copy(url = it)) }, Modifier.fillMaxWidth(),
+                    label = { Text("Server URL (rtmp:// или rtmps://)") }, singleLine = true,
+                    trailingIcon = {
+                        IconButton({ copy(context, p.url, false) }) { Icon(Icons.Rounded.ContentCopy, "Копировать") }
+                    })
+                // Во время захвата ключ не показываем: экран уходит зрителям
+                OutlinedTextField(p.key, { update(p.copy(key = it)) }, Modifier.fillMaxWidth(),
+                    label = { Text("Stream Key") }, singleLine = true,
+                    visualTransformation = if (visible && !running) VisualTransformation.None
+                    else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        Row {
+                            IconButton({ visible = !visible }, enabled = !running) {
+                                Icon(if (visible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, "Показать")
+                            }
+                            IconButton({ copy(context, p.key, true) }) { Icon(Icons.Rounded.ContentCopy, "Копировать") }
+                        }
+                    })
+                if (custom) Text("Telegram: «Начать трансляцию» → «Другое приложение», скопируйте Server URL и Stream Key.",
+                    style = MaterialTheme.typography.bodySmall)
+                if (message.isNotEmpty()) Text(message)
+            }
+        }
+        Card {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Параметры трансляции", style = MaterialTheme.typography.titleSmall)
+                val metrics = context.resources.displayMetrics
+                val heights = remember(p.fps, output.orientation) {
+                    listOf(480, 720, 1080, 1440, 2160).filter {
+                        val (w, h) = canvasSize(it, output.orientation, metrics.widthPixels, metrics.heightPixels)
+                        avcSupports(w, h, p.fps)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Param("Разрешение", "${p.height}p", heights, { "${it}p" }) { update(p.copy(height = it)) }
+                    Param("FPS", "${p.fps} FPS", listOf(30, 60), { "$it FPS" }) { update(p.copy(fps = it)) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Param("Битрейт", "${p.kbps} кбит/с", listOf(1500, 2500, 3000, 4500, 6000, 8000, 12000),
+                        { "$it кбит/с" }) { update(p.copy(kbps = it)) }
+                    Param("Keyframe", "${p.gop} с", listOf(1, 2, 4), { "$it с" }) { update(p.copy(gop = it)) }
+                }
+                val names = mapOf(Orientation.AUTO to "Авто", Orientation.HORIZONTAL to "Горизонтальная (16:9)",
+                    Orientation.VERTICAL to "Вертикальная (9:16)")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Эфир кодируется только в H.264, поэтому другого выбора здесь нет
+                    Param("Кодек", "H.264 (AVC)", listOf("H.264 (AVC)"), { it }) {}
+                    Param("Ориентация", names.getValue(output.orientation), Orientation.entries.toList(),
+                        { names.getValue(it) }, !running) { setOrientation(context, it) }
+                }
+                if (state.active) Text("Изменения параметров применятся при следующем старте.",
+                    style = MaterialTheme.typography.bodySmall)
+                TextButton({ advanced = !advanced }, Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.Settings, null)
+                    Text("  Дополнительные настройки", Modifier.weight(1f))
+                    Icon(if (advanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+                }
+                if (advanced) {
+                    Text("Битрейт точно: ${p.kbps} кбит/с")
+                    Slider(p.kbps.toFloat(), { update(p.copy(kbps = it.toInt())) }, valueRange = 500f..20000f)
+                    Text("Переподключение: попыток ${p.retries}")
+                    Slider(p.retries.toFloat(), { update(p.copy(retries = it.toInt())) }, valueRange = 0f..20f)
+                    Text("Начальная пауза: ${p.delay} с (дальше растёт до 30 с)")
+                    Slider(p.delay.toFloat(), { update(p.copy(delay = it.toInt())) }, valueRange = 2f..30f)
+                    val scope = rememberCoroutineScope()
+                    OutlinedButton({
+                        val address = p.url
+                        message = "Проверяю сервер…"
+                        scope.launch {
+                            val error = withContext(Dispatchers.IO) { checkRtmp(address) }
+                            message = if (error == null) "RTMP handshake успешен. Ключ и публикация не проверялись."
+                            else "Проверка не пройдена: $error"
+                        }
+                    }) { Text("Проверить сервер") }
+                    AudioSources()
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(96, 128, 192).forEach {
+                            FilterChip(p.audio == it, { update(p.copy(audio = it)) }, { Text("AAC $it") })
+                        }
+                    }
+                    OutputControls()
+                    Text("Запись и плавающая панель", style = MaterialTheme.typography.titleMedium)
+                    RecordingPanel(vm)
+                }
+            }
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 680.dp
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            header()
+            if (wide) Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(0.9f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp), content = left)
+                Column(Modifier.weight(1.1f).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp), content = right)
+            } else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) { left(); right() }
+        }
+    }
+
+    when (dialog) {
+        "voice" -> VoiceDialog { dialog = "" }
+        "stats" -> AlertDialog({ dialog = "" }, { TextButton({ dialog = "" }) { Text("Закрыть") } },
+            title = { Text("Статистика") }, text = { Details(state) })
+        "rename" -> {
+            var name by remember { mutableStateOf(p.name) }
+            AlertDialog({ dialog = "" }, {
+                TextButton({
+                    val others = profiles.filterIndexed { i, _ -> i != index }.map { it.name }
+                    update(p.copy(name = unique(name.trim(), others)))
+                    dialog = ""
+                }, enabled = name.isNotBlank()) { Text("Сохранить") }
+            }, title = { Text("Название профиля") },
+                text = { OutlinedTextField(name, { name = it }, singleLine = true) })
+        }
+        "delete" -> AlertDialog({ dialog = "" }, {
+            TextButton({
+                profiles = profiles.filterIndexed { i, _ -> i != index }
+                index = 0
+                changes++
+                dialog = ""
+            }) { Text("Удалить") }
+        }, dismissButton = { TextButton({ dialog = "" }) { Text("Отмена") } },
+            title = { Text("Удалить профиль «${p.name}»?") })
     }
 }
 
 @Composable
-private fun Chips(items: List<Pair<String, Profile>>, current: Profile, pick: (Profile) -> Unit) = Row(
-    Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
-) { items.forEach { (label, value) -> FilterChip(current == value, { pick(value) }, { Text(label) }) } }
+private fun Card(content: @Composable ColumnScope.() -> Unit) = Surface(
+    Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+) { Column(content = content) }
 
 @Composable
-private fun Statistics(state: StreamState) {
-    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    LaunchedEffect(Unit) { while (true) { now = SystemClock.elapsedRealtime(); delay(1000) } }
-    Text(if (state.live) "● LIVE" else state.status, style = MaterialTheme.typography.titleLarge)
-    if (state.error.isNotEmpty()) Text(state.error, color = MaterialTheme.colorScheme.error)
-    if (!state.active) return
-    val seconds = if (state.since > 0) ((now - state.since) / 1000).coerceAtLeast(0) else 0
-    Text("Время: %02d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60))
-    if (state.info.isNotEmpty()) Text(state.info)
-    Text("Bitrate кодеров: ${state.encoderBps / 1000} кбит/с · FPS: ${state.fps}")
-    Text("Отправка в сеть: ${state.networkBps / 8000} КБ/с · всего ${state.bytes / 1_000_000} МБ")
-    Text("Потеряно кадров: видео ${state.droppedVideo}, аудио ${state.droppedAudio}")
+private fun RowScope.Quick(icon: ImageVector, title: String, value: String, on: Boolean, enabled: Boolean = true,
+    click: () -> Unit) {
+    Surface(onClick = click, enabled = enabled, modifier = Modifier.weight(1f).height(84.dp),
+        shape = MaterialTheme.shapes.large,
+        color = if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (on) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.outlineVariant)) {
+        Column(Modifier.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center) {
+            Icon(icon, null, tint = if (enabled) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outline)
+            Text(title, maxLines = 2, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelMedium)
+            Text(value, maxLines = 1, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun RowScope.Stat(title: String, value: String) =
+    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(title, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+        Text(value, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+    }
+
+@Composable
+private fun <T> Pick(current: String, options: List<T>, label: (T) -> String, modifier: Modifier = Modifier,
+    enabled: Boolean = true, pick: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OutlinedButton({ open = true }, Modifier.fillMaxWidth(), enabled = enabled,
+            shape = MaterialTheme.shapes.medium, contentPadding = PaddingValues(horizontal = 10.dp)) {
+            Text(current, Modifier.weight(1f), maxLines = 1)
+            Icon(Icons.Rounded.KeyboardArrowDown, null)
+        }
+        DropdownMenu(open, { open = false }) {
+            options.forEach { DropdownMenuItem({ Text(label(it)) }, { pick(it); open = false }) }
+        }
+    }
+}
+
+@Composable
+private fun <T> RowScope.Param(title: String, current: String, options: List<T>, label: (T) -> String,
+    enabled: Boolean = true, pick: (T) -> Unit) = Column(Modifier.weight(1f)) {
+    Text(title, style = MaterialTheme.typography.labelMedium)
+    Pick(current, options, label, Modifier.fillMaxWidth(), enabled, pick)
+}
+
+@Composable
+private fun Details(state: StreamState) {
     val meters by Mixer.meters.collectAsStateWithLifecycle()
-    Text("AAC: ${state.audioPerSecond} пакетов/с\nСистемный звук: ${meters.systemState}\nМикрофон: ${meters.micState}")
-    OutlinedButton({ Streamer.reconnect() }) { Text("Переподключить") }
+    Column {
+        if (state.info.isNotEmpty()) Text(state.info)
+        Text("Отправка в сеть: ${state.networkBps / 8000} КБ/с · всего ${state.bytes / 1_000_000} МБ")
+        Text("Потеряно: видео ${state.droppedVideo}, аудио ${state.droppedAudio}")
+        Text("AAC: ${state.audioPerSecond} пакетов/с")
+        Text("Системный звук: ${meters.systemState}")
+        Text("Микрофон: ${meters.micState}")
+        if (state.active) OutlinedButton({ Streamer.reconnect() }) { Text("Переподключить") }
+    }
 }
 
 /** Те же настройки, что в Audio Mixer: они общие для записи и эфира. */

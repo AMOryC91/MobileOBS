@@ -101,12 +101,12 @@ private fun Screen(route: String, vm: StudioViewModel, openStreaming: () -> Unit
     if (route == "Studio") return StudioScreen(vm, openStreaming)
     if (route == "Scenes") return ScenesScreen(vm)
     if (route == "Sources") return SourcesScreen(vm)
+    if (route == "Streaming") return StreamPanel(vm)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Panel(names[sections.indexOf(route)], Modifier.widthIn(max = 840.dp).fillMaxWidth()) {
             when (route) {
                 "Recording" -> RecordingPanel(vm)
-                "Streaming" -> StreamPanel(vm)
                 "Video Output" -> OutputPanel(vm)
                 "Audio Mixer" -> AudioMixer()
                 "Settings" -> Settings(vm)

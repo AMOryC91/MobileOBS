@@ -26,6 +26,8 @@ import com.mobileobs.core.Good
 import com.mobileobs.core.Live
 import com.mobileobs.core.Warn
 import com.mobileobs.domain.SceneRepository
+import com.mobileobs.domain.VoicePreset
+import com.mobileobs.media.Voice
 import com.mobileobs.domain.orderByIds
 import com.mobileobs.media.Mixer
 import com.mobileobs.media.Recorder
@@ -114,6 +116,8 @@ fun OverlayPanel(repo: SceneRepository, select: (Long) -> Unit, startCapture: ()
                 { Mixer.settings.value = audio.copy(systemGain = it) })
         }
 
+        VoiceCard()
+
         Card {
             Text("Сцены", color = Color.White)
             if (list.isEmpty()) Text("Сцен пока нет: создайте их в приложении", color = Color.LightGray)
@@ -122,6 +126,36 @@ fun OverlayPanel(repo: SceneRepository, select: (Long) -> Unit, startCapture: ()
                     FilterChip(it.id == active, { select(it.id) }, { Text(it.name, maxLines = 1) }, enabled = !direct)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VoiceCard() {
+    val voice by Voice.settings.collectAsStateWithLifecycle()
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Войсченджер", color = Color.White)
+                Text(if (voice.on) voice.preset.title else "Выкл", color = Color.LightGray,
+                    style = MaterialTheme.typography.labelSmall)
+            }
+            Switch(voice.on, { Voice.settings.value = voice.copy(on = it) })
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            VoicePreset.entries.forEach {
+                // Нажатие на пресет сразу включает эффект
+                FilterChip(voice.on && voice.preset == it,
+                    { Voice.settings.value = voice.copy(on = true, preset = it) }, { Text(it.title) })
+            }
+        }
+        if (voice.on) {
+            Text("Интенсивность ${(voice.intensity * 100).toInt()}%", color = Color.White,
+                style = MaterialTheme.typography.labelMedium)
+            Slider(voice.intensity, { Voice.settings.value = voice.copy(intensity = it) }, Modifier.height(28.dp))
+            Text("Pitch %+.1f".format(voice.pitch), color = Color.White, style = MaterialTheme.typography.labelMedium)
+            Slider(voice.pitch, { Voice.settings.value = voice.copy(pitch = it) }, Modifier.height(28.dp),
+                valueRange = -12f..12f)
         }
     }
 }
