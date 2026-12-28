@@ -24,9 +24,11 @@ private val colors = darkColorScheme(
     error = Live, onError = Color.White,
 )
 
-/** Фон по аватарке: чёрный, графит и мягкий серебряный блик. */
+/** Единый фон приложения: чёрный, графит и мягкий серебряный блик. */
+val ObsGradientColors = listOf(Color(0xFF2C2F37), Color(0xFF121317), Color(0xFF000000), Color(0xFF1B1D23))
+val ObsGradientStops = listOf(0f, 0.35f, 0.75f, 1f)
 val ObsGradient = Brush.linearGradient(
-    0f to Color(0xFF2C2F37), 0.35f to Color(0xFF121317), 0.75f to Color(0xFF000000), 1f to Color(0xFF1B1D23),
+    *ObsGradientStops.zip(ObsGradientColors).toTypedArray(),
 )
 
 @Composable
