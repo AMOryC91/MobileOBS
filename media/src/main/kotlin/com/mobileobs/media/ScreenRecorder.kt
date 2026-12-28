@@ -249,7 +249,9 @@ internal class ScreenRecorder(
                     checked = now
                     source = screenSizeNow()
                 }
-                val largest = listOfNotNull(rec, live).maxByOrNull { it.w * it.h } ?: continue
+                val largest = listOfNotNull(rec, live).maxByOrNull { it.w * it.h }
+                // Без паузы цикл грузит ядро, пока эфир с неудачным кодером ещё не остановлен
+                if (largest == null) { Thread.sleep(3); continue }
                 val wanted = if (direct) largest.w to largest.h
                 else contentSize(largest.w, largest.h, source.first, source.second)
                 if (display == null) {

@@ -58,6 +58,8 @@ object Streamer {
     @Volatile private var link: Link? = null
     @Volatile private var video: MediaFormat? = null
     @Volatile private var audio: MediaFormat? = null
+    @Volatile private var videoWidth = 0
+    @Volatile private var videoHeight = 0
     @Volatile private var keyWanted = false
 
     private var url = ""
@@ -82,7 +84,12 @@ object Streamer {
         }
     }
 
-    fun videoFormat(format: MediaFormat) { video = format; handler.post { ready() } }
+    fun videoFormat(format: MediaFormat, width: Int, height: Int) {
+        videoWidth = width
+        videoHeight = height
+        video = format
+        handler.post { ready() }
+    }
     fun audioFormat(format: MediaFormat) { audio = format; handler.post { ready() } }
     fun clearVideo() { video = null }
     fun reset() { video = null; audio = null }
@@ -180,9 +187,12 @@ object Streamer {
         link = next
         state.value = state.value.copy(
             status = "Подключение…", live = false,
-            info = "${v.getInteger(MediaFormat.KEY_WIDTH)}×${v.getInteger(MediaFormat.KEY_HEIGHT)}, H.264 + AAC",
+            info = "${videoWidth}×$videoHeight, H.264 + AAC",
         )
         try {
+            // Без этого сервер получает в onMetaData 640×480 и может исказить картинку
+            next.client.setVideoResolution(videoWidth, videoHeight)
+            next.client.setFps(quality.video.fps)
             next.client.setVideoInfo(sps.duplicate(), v.getByteBuffer("csd-1")?.duplicate(), null)
             next.client.setAudioInfo(
                 a.getInteger(MediaFormat.KEY_SAMPLE_RATE), a.getInteger(MediaFormat.KEY_CHANNEL_COUNT) == 2,

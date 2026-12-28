@@ -7,6 +7,11 @@ import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
 import android.view.Display
 import com.mobileobs.domain.cameraBox
+import com.mobileobs.domain.Backdrop
+import com.mobileobs.domain.OutputSettings
+import com.mobileobs.domain.contentSize
+import com.mobileobs.domain.coverVisible
+import com.mobileobs.domain.fitBox
 import android.net.Uri
 import android.opengl.*
 import android.opengl.Matrix
@@ -31,6 +36,11 @@ object SceneBus {
     @Volatile var previewShown = false
     @Volatile var lastFrame: LastFrame? = null
     val gateOpen = MutableStateFlow(true)
+    /** Оформление выхода: фон, масштаб и положение меняются на лету. */
+    val output = MutableStateFlow(OutputSettings())
+    /** Захват без композитора, как в 0.2.0. Действует со следующего запуска захвата. */
+    val directCapture = MutableStateFlow(false)
+    val captureInfo = MutableStateFlow("")
     val layers = MutableStateFlow<List<Layer>>(emptyList())
     /** Размеры исходных картинок слоёв: нужны редактору для рамки выделения. */
     val sizes = MutableStateFlow<Map<Long, Pair<Int, Int>>>(emptyMap())
@@ -42,7 +52,9 @@ private const val VERTEX = "attribute vec2 p; attribute vec2 t; uniform mat4 m; 
 
 /** Все методы вызываются из одного потока (потока записи). */
 internal class Compositor(private val context: Context, target: Surface, private var w: Int, private var h: Int,
-    private val preview: Boolean = false) {
+    private val preview: Boolean = false,
+    /** true: сцена укладывается на выходной холст (эфир, запись, их предпросмотр). */
+    private val composed: Boolean = !preview) {
     private val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
     private val eglContext: EGLContext
     private var window: EGLSurface
@@ -83,6 +95,10 @@ internal class Compositor(private val context: Context, target: Surface, private
     private val surfaceTexture = SurfaceTexture(screenId).apply { setDefaultBufferSize(w, h) }
     val screen = Surface(surfaceTexture)
     @Volatile private var hasFrame = false
+    private var lastStamp = 0L
+    /** Сколько разных кадров реально пришло с экрана. */
+    var screenFrames = 0L
+        private set
     private var snappedAt = 0L
     private var uploaded: LastFrame? = null
     private val lastId by lazy { texture(GLES20.GL_TEXTURE_2D) }
@@ -94,7 +110,7 @@ internal class Compositor(private val context: Context, target: Surface, private
 
     /** Копия кадра захвата для предпросмотра, пока сам редактор не на экране. */
     private fun snapshot() {
-        if (!hasFrame || SceneBus.previewShown || System.nanoTime() - snappedAt < 500_000_000) return
+        if (!hasFrame || System.nanoTime() - snappedAt < 500_000_000) return
         snappedAt = System.nanoTime()
         quad(full, screenProgram, OES, screenId, screenMatrix, 0, 0)
         val pixels = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
@@ -201,7 +217,6 @@ internal class Compositor(private val context: Context, target: Surface, private
         }
     }.getOrNull()
 
-    private var screenSize = w to h
     private val gifs = mutableMapOf<String, Pair<Int, Anim>?>()
 
     private val videos = mutableMapOf<String, Video?>()
@@ -266,24 +281,37 @@ internal class Compositor(private val context: Context, target: Surface, private
 
     fun forget(surface: Surface) { targets.remove(surface)?.let { EGL14.eglDestroySurface(display, it) } }
 
+    /** Вызывать до создания и изменения VirtualDisplay. */
+    fun sourceSize(width: Int, height: Int) { surfaceTexture.setDefaultBufferSize(width, height) }
+
     fun draw() {
-        if (preview) SceneBus.frameSize.value = w to h
-        val source = SceneBus.screenSize.value.takeIf { it.first > 0 } ?: (w to h)
-        if (source != screenSize) {
-            screenSize = source
-            if (!preview) surfaceTexture.setDefaultBufferSize(source.first, source.second)
+        val canvasW = w
+        val canvasH = h
+        val captured = SceneBus.screenSize.value.takeIf { it.first > 0 }
+        if (composed) {
+            val metrics = context.resources.displayMetrics
+            val real = captured ?: (metrics.widthPixels to metrics.heightPixels)
+            val (cw, ch) = contentSize(canvasW, canvasH, real.first, real.second)
+            scene.resize(cw, ch)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, scene.fbo)
+            w = cw
+            h = ch
         }
-        val live = SceneBus.captureVisible.value
-        if (live) {
+        if (preview) SceneBus.frameSize.value = w to h
+        val source = captured ?: (w to h)
+        if (!preview) {
+            // Забираем кадры всегда: иначе очередь встаёт и на выходе остаётся чёрный экран
             surfaceTexture.updateTexImage()
             surfaceTexture.getTransformMatrix(screenMatrix)
+            val stamp = surfaceTexture.timestamp
+            if (stamp != lastStamp) { lastStamp = stamp; screenFrames++ }
         }
         GLES20.glViewport(0, 0, w, h)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        if (!preview && live) snapshot()
+        if (!preview && screenFrames > 0) snapshot()
         var layers = SceneBus.layers.value.sortedBy { it.order }
         if (layers.none { it.type == LayerType.SCREEN }) {
             layers = listOf(Layer(sceneId = 0, type = LayerType.SCREEN, name = "")) + layers
@@ -347,6 +375,11 @@ internal class Compositor(private val context: Context, target: Surface, private
         }
         (textures.keys - used).forEach { key ->
             textures.remove(key)?.let { GLES20.glDeleteTextures(1, intArrayOf(it.first), 0) }
+        }
+        if (composed) {
+            w = canvasW
+            h = canvasH
+            compose()
         }
         EGLExt.eglPresentationTimeANDROID(display, window, System.nanoTime())
         EGL14.eglSwapBuffers(display, window)
@@ -438,6 +471,116 @@ internal class Compositor(private val context: Context, target: Surface, private
         uniform("tol", layer.tolerance)
         uniform("soft", layer.smooth)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        (if (isCamera) listOf("p", "t", "q") else listOf("p", "t")).forEach {
+            GLES20.glDisableVertexAttribArray(GLES20.glGetAttribLocation(program, it))
+        }
+    }
+
+    /** Внеэкранная текстура. */
+    private inner class Frame {
+        var width = 0
+        var height = 0
+        var id = 0
+        var fbo = 0
+
+        fun resize(newW: Int, newH: Int) {
+            if (newW == width && newH == height) return
+            if (id == 0) {
+                id = texture(GLES20.GL_TEXTURE_2D)
+                val ids = IntArray(1)
+                GLES20.glGenFramebuffers(1, ids, 0)
+                fbo = ids[0]
+            }
+            width = newW
+            height = newH
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, newW, newH, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo)
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                GLES20.GL_TEXTURE_2D, id, 0)
+            check(GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                "OpenGL: не создан буфер ${newW}x$newH"
+            }
+        }
+    }
+
+    private val scene = Frame()
+    private val blurA = Frame()
+    private val blurB = Frame()
+
+    /** 9-точечный гаусс по одной оси за проход. */
+    private val blurProgram by lazy {
+        program(
+            "precision mediump float; uniform sampler2D s; uniform vec2 d; uniform float gain; varying vec2 v;" +
+                "void main(){ vec3 c=texture2D(s,v).rgb*.227027;" +
+                "c+=(texture2D(s,v+d*1.384615).rgb+texture2D(s,v-d*1.384615).rgb)*.316216;" +
+                "c+=(texture2D(s,v+d*3.230769).rgb+texture2D(s,v-d*3.230769).rgb)*.070270;" +
+                "gl_FragColor=vec4(c*gain,1.); }",
+        )
+    }
+    private val copyProgram by lazy {
+        program(
+            "precision mediump float; uniform sampler2D s; uniform float gain; varying vec2 v;" +
+                "void main(){ gl_FragColor=vec4(texture2D(s,v).rgb*gain,1.); }",
+        )
+    }
+
+    /** Прямоугольник в текущем viewport; visX/visY вырезают центр текстуры. */
+    private fun pass(program: Int, id: Int, visX: Float = 1f, visY: Float = 1f, gain: Float = 1f,
+        dx: Float = 0f, dy: Float = 0f) {
+        GLES20.glUseProgram(program)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+        val points = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+        val u0 = .5f - visX / 2
+        val v0 = .5f - visY / 2
+        val uv = floatArrayOf(u0, v0, u0 + visX, v0, u0, v0 + visY, u0 + visX, v0 + visY)
+        val attributes = listOf("p" to points, "t" to uv).map { (name, data) ->
+            val buffer = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            buffer.put(data).position(0)
+            val at = GLES20.glGetAttribLocation(program, name)
+            GLES20.glEnableVertexAttribArray(at)
+            GLES20.glVertexAttribPointer(at, 2, GLES20.GL_FLOAT, false, 0, buffer)
+            at to buffer
+        }
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "m"), 1, false, identity, 0)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "gain"), gain)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "d"), dx, dy)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        attributes.forEach { GLES20.glDisableVertexAttribArray(it.first) }
+    }
+
+    /** Фон (чёрный или размытая копия) и целый кадр сцены поверх. */
+    private fun compose() {
+        val o = SceneBus.output.value
+        val box = fitBox(w, h, scene.width, scene.height, o.scale, o.posY)
+        val covers = box.w >= w - 2 && box.h >= h - 2
+        GLES20.glDisable(GLES20.GL_BLEND)
+        val blurred = o.backdrop == Backdrop.BLUR && !covers
+        if (blurred) {
+            val smallW = maxOf(2, w / 8)
+            val smallH = maxOf(2, h / 8)
+            blurA.resize(smallW, smallH)
+            blurB.resize(smallW, smallH)
+            val (visX, visY) = coverVisible(w, h, scene.width, scene.height)
+            GLES20.glViewport(0, 0, smallW, smallH)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurA.fbo)
+            pass(copyProgram, scene.id, visX, visY)
+            val step = 0.3f + o.blur * 1.2f
+            repeat(1 + (o.blur * 5).toInt()) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurB.fbo)
+                pass(blurProgram, blurA.id, dx = step / smallW)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurA.fbo)
+                pass(blurProgram, blurB.id, dy = step / smallH)
+            }
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        GLES20.glViewport(0, 0, w, h)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        if (blurred) pass(copyProgram, blurA.id, gain = 1f - o.dim)
+        // В OpenGL ось Y направлена вверх
+        GLES20.glViewport(Math.round(box.x), Math.round(h - box.y - box.h), Math.round(box.w), Math.round(box.h))
+        pass(copyProgram, scene.id)
     }
 
     fun release() {
