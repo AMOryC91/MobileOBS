@@ -8,7 +8,7 @@ import kotlin.math.sin
 
 enum class VoicePreset(val title: String, val semitones: Float) {
     ROBOT("Robot", 0f), DEEP("Deep Voice", -5f), HIGH("High Voice", 4f), ALIEN("Alien", 3f),
-    RADIO("Radio", 0f), ECHO("Echo", 0f), DISTORTION("Distortion", 0f), CHIPMUNK("Chipmunk", 9f),
+    VIDEO("Как в видео", 0f), RADIO("Radio", 0f), ECHO("Echo", 0f), DISTORTION("Distortion", 0f), CHIPMUNK("Chipmunk", 9f),
 }
 
 data class VoiceSettings(
@@ -68,6 +68,8 @@ class VoiceChanger(private val rate: Int = 48000) {
     private var low = 0f
     private val highPass = Biquad(rate, 400f, true)
     private val lowPass = Biquad(rate, 2800f, false)
+    private val shaper = VoiceShaper(rate)
+    private val body = Biquad(rate, 160f, true)
     private var active = VoicePreset.ROBOT
     private var blend = 0f
     private var dirty = false
@@ -78,7 +80,7 @@ class VoiceChanger(private val rate: Int = 48000) {
     private fun resetEffects() {
         echo.fill(0f); robot.fill(0f); alien.fill(0f)
         low = 0f; osc = 0.0
-        highPass.reset(); lowPass.reset()
+        highPass.reset(); lowPass.reset(); body.reset(); shaper.reset()
     }
 
     fun process(buffer: FloatArray, count: Int, s: VoiceSettings) {
@@ -95,7 +97,8 @@ class VoiceChanger(private val rate: Int = 48000) {
             val target = if (s.on && s.preset == active) s.balance.coerceIn(0f, 1f) else 0f
             blend = if (blend < target) minOf(target, blend + step) else maxOf(target, blend - step)
             val semitones = (active.semitones * (0.3f + amount) + s.pitch).coerceIn(-12f, 12f)
-            val wet = effect(shift(x, semitones, i == 0), amount)
+            val wet = if (active == VoicePreset.VIDEO) body.run(shaper.run(x, s.pitch, amount)) * 1.6f
+                else effect(shift(x, semitones, i == 0), amount)
             buffer[i] = limit(x + (wet - x) * blend)
             // Новый пресет включается только из тишины эффекта, поэтому без щелчка
             if (blend == 0f && s.on && active != s.preset) { resetEffects(); active = s.preset }
@@ -170,7 +173,7 @@ class VoiceChanger(private val rate: Int = 48000) {
             val k = x / 32768f * drive
             k / (1f + abs(k)) * 32768f / drive.pow(0.6f)
         }
-        VoicePreset.HIGH, VoicePreset.CHIPMUNK -> x
+        VoicePreset.HIGH, VoicePreset.CHIPMUNK, VoicePreset.VIDEO -> x
     }
 
     /** Мягкое ограничение пиков вместо резкого клиппинга. */
