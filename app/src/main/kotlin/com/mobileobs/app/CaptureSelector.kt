@@ -17,16 +17,23 @@ fun savedApp(context: Context): Pair<String, String> = context.getSharedPreferen
     (it.getString("app", "") ?: "") to (it.getString("label", "") ?: "")
 }
 
+/** Общий выбор для приложения и плавающей панели. */
+private var captureChoice by mutableStateOf<Pair<String, String>?>(null)
+
+fun currentApp(context: Context) = captureChoice ?: savedApp(context)
+
+fun chooseApp(context: Context, app: String, label: String) {
+    captureChoice = app to label
+    SceneBus.captureApp = app
+    context.getSharedPreferences("capture", 0).edit().putString("app", app).putString("label", label).apply()
+}
+
 @Composable
 fun CaptureSelector() {
     val context = LocalContext.current
-    var choice by remember { mutableStateOf(savedApp(context)) }
+    val choice = currentApp(context)
     var picking by remember { mutableStateOf(false) }
-    fun choose(app: String, label: String) {
-        choice = app to label
-        SceneBus.captureApp = app
-        context.getSharedPreferences("capture", 0).edit().putString("app", app).putString("label", label).apply()
-    }
+    fun choose(app: String, label: String) = chooseApp(context, app, label)
     SideEffect { SceneBus.captureApp = choice.first }
     var menu by remember { mutableStateOf(false) }
     Box {

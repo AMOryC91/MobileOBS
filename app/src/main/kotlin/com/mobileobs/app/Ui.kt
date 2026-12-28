@@ -1,5 +1,6 @@
 package com.mobileobs.app
 
+import com.mobileobs.core.ObsGradient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -61,7 +62,10 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
             sections.forEach { route -> composable(route) { Screen(route, vm) { open("Streaming") } } }
         }
     }
-    Surface(Modifier.fillMaxSize()) {
+    // Полупрозрачные панели только на главном экране: плавающая панель и диалоги остаются плотными
+    MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(surface = Color(0x0FFFFFFF))) {
+    Surface(Modifier.fillMaxSize().background(ObsGradient), color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface) {
         if (wide) Column(Modifier.safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.logo), null, Modifier.size(32.dp).clip(CircleShape))
@@ -93,6 +97,7 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
             }
             host(Modifier.weight(1f))
         }
+    }
     }
 }
 

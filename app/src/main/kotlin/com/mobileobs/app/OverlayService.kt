@@ -123,12 +123,12 @@ class OverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStat
             contentDescription = "Панель Mobile OBS"
             val ring = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFF151527.toInt())
+                setColor(0xFF111216.toInt())
             }
             background = ring
             foreground = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(2), 0xFF6C55F5.toInt())
+                setStroke(dp(2), 0xFFD9DCE3.toInt())
             }
             outlineProvider = ViewOutlineProvider.BACKGROUND
             clipToOutline = true

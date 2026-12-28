@@ -48,7 +48,7 @@ fun StudioScreen(vm: StudioViewModel, openStreaming: () -> Unit) {
                 else MaterialTheme.colorScheme.surfaceVariant) {
                 Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(44.dp, 28.dp).background(Brush.linearGradient(
-                        listOf(Color(0xFF090920), Color(0xFF4327C9), Color(0xFF090920))), MaterialTheme.shapes.small))
+                        listOf(Color(0xFF08090B), Color(0xFF6B7080), Color(0xFF08090B))), MaterialTheme.shapes.small))
                     Text(it.name, Modifier.weight(1f).padding(start = 8.dp), maxLines = 1)
                     IconButton({ dialog = "scenes" }) { Icon(Icons.Rounded.MoreVert, "Изменить сцены") }
                 }
@@ -241,7 +241,7 @@ private fun Info() {
 @Composable
 private fun Badge(text: String, dot: Color, modifier: Modifier) {
     Surface(modifier.padding(8.dp), shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.9f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Row(Modifier.padding(10.dp, 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).background(dot, CircleShape))

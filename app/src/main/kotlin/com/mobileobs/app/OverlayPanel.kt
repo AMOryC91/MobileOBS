@@ -1,5 +1,12 @@
 package com.mobileobs.app
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.mobileobs.media.AppGate
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.compose.foundation.background
@@ -11,9 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,12 +123,52 @@ fun OverlayPanel(repo: SceneRepository, select: (Long) -> Unit, startCapture: ()
 
         VoiceCard()
 
+        AppCard(direct)
+
         Card {
             Text("Сцены", color = Color.White)
             if (list.isEmpty()) Text("Сцен пока нет: создайте их в приложении", color = Color.LightGray)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 orderByIds(list, order) { it.id }.forEach {
                     FilterChip(it.id == active, { select(it.id) }, { Text(it.name, maxLines = 1) }, enabled = !direct)
+                }
+            }
+        }
+    }
+}
+
+/** Список прямо в панели: диалоги из оверлея открыть нельзя. */
+@Composable
+private fun AppCard(direct: Boolean) {
+    val context = LocalContext.current
+    val choice = currentApp(context)
+    var open by remember { mutableStateOf(false) }
+    var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
+    LaunchedEffect(open) {
+        if (open && apps.isEmpty()) apps = withContext(Dispatchers.IO) { launchable(context) }
+    }
+    fun pick(id: String, label: String) {
+        chooseApp(context, id, label)
+        open = false
+    }
+    Card {
+        Text("Захват", color = Color.White)
+        OutlinedButton({ open = !open }, Modifier.fillMaxWidth(), enabled = !direct) {
+            Text(if (choice.first.isEmpty()) "Весь экран ▾" else "${choice.second} ▾", maxLines = 1)
+        }
+        if (direct) Text("Для смены приложения выберите его до запуска захвата", color = Warn,
+            style = MaterialTheme.typography.labelSmall)
+        else if (choice.first.isNotEmpty()) Text(
+            if (AppGate.allowed(context)) "В кадре старая картинка, пока не откроете приложение"
+            else "Дайте доступ к использованию в приложении, иначе кадр не обновится",
+            color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+        if (open && !direct) LazyColumn(Modifier.heightIn(max = 240.dp)) {
+            item { TextButton({ pick("", "") }) { Text("Весь экран") } }
+            items(apps, key = { it.id }) { app ->
+                Row(Modifier.fillMaxWidth().clickable { pick(app.id, app.label) }.padding(6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Image(app.icon, null, Modifier.size(32.dp))
+                    Text(app.label, Modifier.padding(start = 10.dp), color = Color.White, maxLines = 1)
                 }
             }
         }

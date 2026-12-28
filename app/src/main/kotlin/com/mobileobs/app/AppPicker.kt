@@ -20,9 +20,9 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private class AppInfo(val id: String, val label: String, val icon: ImageBitmap)
+internal class AppInfo(val id: String, val label: String, val icon: ImageBitmap)
 
-private fun launchable(context: Context): List<AppInfo> {
+internal fun launchable(context: Context): List<AppInfo> {
     val pm = context.packageManager
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     return pm.queryIntentActivities(intent, 0)

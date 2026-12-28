@@ -72,7 +72,7 @@ fun ScenesScreen(vm: StudioViewModel) {
                     Frame(Modifier.fillMaxWidth().clickable { vm.select(scene.id) }, scene.id == active) {
                         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.size(80.dp, 48.dp).background(Brush.linearGradient(
-                                listOf(Color(0xFF090920), Color(0xFF4327C9), Color(0xFF090920))),
+                                listOf(Color(0xFF08090B), Color(0xFF6B7080), Color(0xFF08090B))),
                                 MaterialTheme.shapes.small))
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(scene.name, maxLines = 1)

@@ -138,13 +138,8 @@ internal fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, sel
     val latest by rememberUpdatedState(shown)
     val current by rememberUpdatedState(selected)
     val pick by rememberUpdatedState(select)
-    // Тот же размер кадра, что выбирает ScreenRecorder
-    val size = remember(LocalContext.current.resources.configuration.orientation) {
-        val m = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(m)
-        scaledSize(m.widthPixels, m.heightPixels, 720)
-    }
+    // Тот же расчёт, что в ScreenRecorder: учитывает настройку ориентации и поворот
+    val size = outputSize(720)
     val touch = with(LocalDensity.current) { 28.dp.toPx() }
     var zoom by remember { mutableFloatStateOf(1f) }
     var shift by remember { mutableStateOf(Offset.Zero) }
