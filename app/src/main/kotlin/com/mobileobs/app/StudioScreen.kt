@@ -38,7 +38,6 @@ fun StudioScreen(vm: StudioViewModel, openStreaming: () -> Unit) {
     val controls: @Composable ColumnScope.() -> Unit = {
         RecordingPanel(vm)
         StreamButton(vm, openStreaming)
-        OutlinedButton(openStreaming, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) { Text("Настройки RTMP") }
     }
     val scenes: @Composable ColumnScope.() -> Unit = {
         val list by vm.scenes.collectAsStateWithLifecycle(emptyList())
@@ -101,7 +100,6 @@ fun StudioScreen(vm: StudioViewModel, openStreaming: () -> Unit) {
             val busy = live.active || rec.status != Status.IDLE
             Box {
                 Stage(vm, selected, Modifier.fillMaxSize()) { selected = it }
-                Badge("Предпросмотр", MaterialTheme.colorScheme.primary, Modifier.align(Alignment.TopStart))
                 Badge(if (live.active) "Эфир" else if (rec.status == Status.PAUSED) "Пауза"
                     else if (busy) "Запись" else "Готово", if (busy) Live else Good,
                     Modifier.align(Alignment.BottomStart))

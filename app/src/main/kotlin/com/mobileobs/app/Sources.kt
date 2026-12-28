@@ -26,7 +26,7 @@ private val icons = mapOf(LayerType.SCREEN to "🖥", LayerType.COLOR to "🎨",
     LayerType.IMAGE to "🖼", LayerType.CAMERA to "📷", LayerType.BANNER to "✨")
 
 @Composable
-fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
+fun Sources(vm: StudioViewModel, selected: Long?, part: Int = -1, onSelect: (Long) -> Unit) {
     val context = LocalContext.current
     val scene by vm.activeId.collectAsStateWithLifecycle(null)
     val layers by vm.layers.collectAsStateWithLifecycle(emptyList())
@@ -53,7 +53,7 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
         vm.saveLayer(screen?.copy(content = pkg, name = label) ?: Layer(sceneId = id, type = LayerType.SCREEN,
             name = label, content = pkg, order = (layers.minOfOrNull { it.order } ?: 1) - 1))
     }
-    Section("Добавить источник") {
+    if (part < 0) Section("Добавить источник") {
         Chips {
             AssistChip({ add(LayerType.SCREEN, "Экран") }, { Text("🖥 Экран") },
                 enabled = layers.none { it.type == LayerType.SCREEN })
@@ -71,7 +71,7 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
             AssistChip({ add(LayerType.COLOR, "Цвет") }, { Text("🎨 Цвет") })
         }
     }
-    Section("Слои") {
+    if (part == -1) Section("Слои") {
         layers.sortedByDescending { it.order }.forEach { l -> key(l.id) {
             var drag by remember { mutableFloatStateOf(0f) }
             Card(Modifier.fillMaxWidth().clickable { onSelect(l.id) }.pointerInput(l, layers) {
@@ -101,12 +101,14 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
             }
         } }
     }
+    if (part == -2) return
     val l = layers.find { it.id == selected } ?: return
     fun save(n: Layer) { vm.saveLayer(n) }
-    Section("Трансформация") { TransformPanel(l, ::save) }
+    if (part == -1 || part == 2) Section("Трансформация") { TransformPanel(l, ::save) }
     if (l.locked) return
-    if (l.type == LayerType.SCREEN && l.content.isNotEmpty()) Section("Приложение") {
-        Text("Источник захвата (весь экран или приложение) выбирается на вкладке Recording. Подсказка: ${l.name}")
+    if (part == -1 || part == 0) {
+    if (l.type == LayerType.SCREEN) Section("Захват") {
+        OutlinedButton({ picking = true }, Modifier.fillMaxWidth()) { Text("Приложение: ${l.name}") }
     }
     if (l.type == LayerType.TEXT) Section("Текст") {
         var text by remember(l.id) { mutableStateOf(l.content) }
@@ -134,6 +136,9 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
     if (l.type == LayerType.IMAGE || l.type == LayerType.SCREEN || l.type == LayerType.BANNER) Section("Масштаб") {
         Pick(listOf("Вписать", "Заполнить", "Растянуть"), l.scale) { save(l.copy(scale = it)) }
     }
+    }
+    if (part == 0) return
+    if (part == 2) return
     if (l.type == LayerType.IMAGE || l.type == LayerType.SCREEN || l.type == LayerType.BANNER) Section("Обрезка") {
         val frame by SceneBus.frameSize.collectAsStateWithLifecycle()
         Property("Слева", l.cropL, 0f..0.45f) { save(l.copy(cropL = it)) }

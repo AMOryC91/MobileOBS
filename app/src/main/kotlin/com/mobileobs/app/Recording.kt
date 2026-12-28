@@ -50,7 +50,7 @@ fun RecordingPanel(vm: StudioViewModel) {
         Status.PAUSED -> com.mobileobs.core.Warn
         else -> androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Text(when (state.status) {
+    if (state.status != Status.IDLE) Text(when (state.status) {
         Status.IDLE -> "Готов к записи"
         Status.RECORDING -> "● Идёт запись"
         Status.PAUSED -> "Пауза"

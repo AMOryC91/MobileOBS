@@ -47,9 +47,14 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
     val config = LocalConfiguration.current
     val wide = config.screenWidthDp >= 600
     val compact = config.screenWidthDp < 1000 || config.screenHeightDp < 500
-    fun open(route: String) = nav.navigate(route) {
-        popUpTo("Studio")
-        launchSingleTop = true
+    fun open(route: String) {
+        // Повторный переход на открытый экран пересоздавал его, и списки переставали обновляться
+        if (route == nav.currentDestination?.route) return
+        if (route == "Studio") nav.popBackStack("Studio", false)
+        else nav.navigate(route) {
+            popUpTo("Studio")
+            launchSingleTop = true
+        }
     }
     val host: @Composable (Modifier) -> Unit = { modifier ->
         NavHost(nav, startDestination = "Studio", modifier = modifier.padding(8.dp)) {
@@ -71,7 +76,7 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
                                 else MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
-                } else Column(Modifier.width(184.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(8.dp)) {
+                } else Column(Modifier.width(208.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(8.dp)) {
                     sections.forEachIndexed { i, it ->
                         NavigationDrawerItem(label = { Text(names[i], maxLines = 1) }, selected = it == current,
                             onClick = { open(it) }, icon = { Icon(icons[i], null) },
@@ -94,7 +99,8 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
 @Composable
 private fun Screen(route: String, vm: StudioViewModel, openStreaming: () -> Unit) {
     if (route == "Studio") return StudioScreen(vm, openStreaming)
-    if (route == "Scenes" || route == "Sources") return SceneEditor(vm)
+    if (route == "Scenes") return ScenesScreen(vm)
+    if (route == "Sources") return SourcesScreen(vm)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Panel(names[sections.indexOf(route)], Modifier.widthIn(max = 840.dp).fillMaxWidth()) {

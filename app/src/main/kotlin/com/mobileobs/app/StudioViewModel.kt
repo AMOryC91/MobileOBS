@@ -23,9 +23,25 @@ class StudioViewModel @Inject constructor(
     private val sceneRepo: SceneRepository,
     private val settingsRepo: SettingsRepository,
     probe: CodecProbe,
+    @dagger.hilt.android.qualifiers.ApplicationContext context: android.content.Context,
     private val layerRepo: LayerRepository,
 ) : ViewModel() {
-    val scenes = sceneRepo.scenes
+    // Порядок сцен хранится отдельно, чтобы не менять схему базы
+    private val prefs = context.getSharedPreferences("scene_order", 0)
+    private val order = kotlinx.coroutines.flow.MutableStateFlow(
+        prefs.getString("ids", "").orEmpty().split(",").mapNotNull { it.toLongOrNull() })
+    val scenes = kotlinx.coroutines.flow.combine(sceneRepo.scenes, order) { list, ids ->
+        list.sortedBy { val i = ids.indexOf(it.id); if (i < 0) Int.MAX_VALUE else i }
+    }
+    fun moveScene(list: List<Scene>, id: Long, delta: Int) {
+        val ids = list.map { it.id }.toMutableList()
+        val from = ids.indexOf(id)
+        if (from < 0) return
+        ids.removeAt(from)
+        ids.add((from + delta).coerceIn(0, ids.size), id)
+        order.value = ids
+        prefs.edit().putString("ids", ids.joinToString(",")).apply()
+    }
     val activeId = sceneRepo.activeSceneId
     val video = settingsRepo.video
     val encoders = probe.encoders()
