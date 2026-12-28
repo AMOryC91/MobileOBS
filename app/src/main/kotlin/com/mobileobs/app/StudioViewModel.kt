@@ -6,7 +6,7 @@ import com.mobileobs.domain.Layer
 import com.mobileobs.domain.LayerRepository
 import com.mobileobs.domain.Scene
 import com.mobileobs.domain.reorder
-import com.mobileobs.media.SceneBus
+import com.mobileobs.domain.orderByIds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -31,7 +31,7 @@ class StudioViewModel @Inject constructor(
     private val order = kotlinx.coroutines.flow.MutableStateFlow(
         prefs.getString("ids", "").orEmpty().split(",").mapNotNull { it.toLongOrNull() })
     val scenes = kotlinx.coroutines.flow.combine(sceneRepo.scenes, order) { list, ids ->
-        list.sortedBy { val i = ids.indexOf(it.id); if (i < 0) Int.MAX_VALUE else i }
+        orderByIds(list, ids) { it.id }
     }
     fun moveScene(list: List<Scene>, id: Long, delta: Int) {
         val ids = list.map { it.id }.toMutableList()
@@ -50,8 +50,6 @@ class StudioViewModel @Inject constructor(
     val layers = sceneRepo.activeSceneId.flatMapLatest { id ->
         if (id == null) flowOf(emptyList()) else layerRepo.layers(id)
     }
-
-    init { viewModelScope.launch { layers.collect { SceneBus.layers.value = it } } }
 
     fun saveLayer(layer: Layer) = viewModelScope.launch { layerRepo.save(layer) }
     fun deleteLayer(id: Long) = viewModelScope.launch { layerRepo.delete(id) }

@@ -38,6 +38,7 @@ fun RecordingPanel(vm: StudioViewModel) {
     var hevc by remember { mutableStateOf(Recorder.hevc) }
     val running by RecordingService.running.collectAsStateWithLifecycle()
     val finishing by RecordingService.finishing.collectAsStateWithLifecycle()
+    OverlayToggle()
     CaptureSelector()
     FilterChip(hevc, { hevc = !hevc; Recorder.hevc = hevc }, { Text("Запись в H.265") })
     Recorder.settings = video
@@ -88,7 +89,8 @@ fun RecordingPanel(vm: StudioViewModel) {
 
 /** Разрешения и системное согласие, затем запуск общего захвата. */
 @Composable
-fun rememberCapture(video: VideoSettings, record: Boolean, audio: Int, gop: Int, denied: () -> Unit): () -> Unit {
+fun rememberCapture(video: VideoSettings, record: Boolean, audio: Int, gop: Int, 
+    started: () -> Unit = {}, denied: () -> Unit): () -> Unit {
     val context = LocalContext.current
     val settings by rememberUpdatedState(video)
     val audioRate by rememberUpdatedState(audio)
@@ -97,6 +99,7 @@ fun rememberCapture(video: VideoSettings, record: Boolean, audio: Int, gop: Int,
         val data = it.data
         if (it.resultCode == Activity.RESULT_OK && data != null) {
             RecordingService.start(context, it.resultCode, data, settings, record, audioRate, keyframe)
+            started()
         } else denied()
     }
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
