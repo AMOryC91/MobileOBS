@@ -127,12 +127,17 @@ internal class Compositor(private val context: Context, target: Surface, private
 
     /** Пока открыто выбранное приложение, копируем кадр; иначе остаётся прошлая копия. */
     private fun hold(target: String, source: Pair<Int, Int>) {
-        if (target != heldFor) { heldFor = target; hasHeld = false }
+        // Старая копия остаётся в кадре, пока не откроют новое приложение
+        if (target != heldFor) { heldFor = target; checkedAt = 0L; SceneBus.gateOpen.value = false }
         if (System.nanoTime() - checkedAt > 100_000_000) {
             checkedAt = System.nanoTime()
             SceneBus.gateOpen.value = gate.open(target)
         }
-        if (!SceneBus.gateOpen.value || screenFrames == 0L) return
+        if (SceneBus.gateOpen.value) keep(source)
+    }
+
+    private fun keep(source: Pair<Int, Int>) {
+        if (screenFrames == 0L) return
         // Размер меняется только вместе с новым кадром: поворот чужого приложения не стирает копию
         held.resize(source.first, source.second)
         val canvasW = w
@@ -210,11 +215,71 @@ internal class Compositor(private val context: Context, target: Surface, private
         return cameraSize
     }
 
-    private val placeholder by lazy {
-        val image = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 64f; color = Color.WHITE; textAlign = Paint.Align.CENTER }
-        Canvas(image).apply { drawColor(0xFF2E4A62.toInt()); drawText("ЭКРАН", 320f, 200f, paint) }
-        texture(GLES20.GL_TEXTURE_2D).also { GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, image, 0); image.recycle() }
+    private var placeholderTexture = 0
+    private var placeholderSize = 0 to 0
+
+    /** Заглушка экрана в пропорциях источника: градиент приложения, свечение и значок экрана. */
+    private fun placeholder(source: Pair<Int, Int>): Int {
+        val k = 960f / maxOf(source.first, source.second, 1)
+        val size = (source.first * k).toInt().coerceAtLeast(2) to (source.second * k).toInt().coerceAtLeast(2)
+        if (size == placeholderSize) return placeholderTexture
+        val w = size.first.toFloat()
+        val h = size.second.toFloat()
+        val u = minOf(w, h)
+        val cx = w / 2
+        val cy = h / 2 - u * 0.09f
+        val image = Bitmap.createBitmap(size.first, size.second, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.shader = LinearGradient(0f, 0f, w, h,
+            intArrayOf(0xFF2C2F37.toInt(), 0xFF121317.toInt(), 0xFF000000.toInt(), 0xFF1B1D23.toInt()),
+            floatArrayOf(0f, 0.35f, 0.75f, 1f), Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w, h, paint)
+        paint.shader = RadialGradient(cx, cy, u * 0.6f, 0x33D9DCE3, 0x00D9DCE3, Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w, h, paint)
+        paint.shader = null
+
+        // Расходящиеся кольца: «сигнал в эфир»
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = u * 0.003f
+        for (ring in 1..4) {
+            paint.color = ((0x30 - ring * 0x09) shl 24) or 0xD9DCE3
+            canvas.drawCircle(cx, cy, u * (0.11f + ring * 0.09f), paint)
+        }
+
+        paint.style = Paint.Style.FILL
+        paint.color = 0x1FFFFFFF
+        canvas.drawCircle(cx, cy, u * 0.14f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.color = 0xFFF4F5F8.toInt()
+        paint.strokeWidth = u * 0.012f
+        paint.strokeCap = Paint.Cap.ROUND
+        canvas.drawRoundRect(cx - u * 0.085f, cy - u * 0.062f, cx + u * 0.085f, cy + u * 0.047f,
+            u * 0.016f, u * 0.016f, paint)
+        canvas.drawLine(cx - u * 0.04f, cy + u * 0.078f, cx + u * 0.04f, cy + u * 0.078f, paint)
+        paint.style = Paint.Style.FILL
+        val play = Path()
+        play.moveTo(cx - u * 0.02f, cy - u * 0.038f)
+        play.lineTo(cx + u * 0.032f, cy - u * 0.008f)
+        play.lineTo(cx - u * 0.02f, cy + u * 0.022f)
+        play.close()
+        canvas.drawPath(play, paint)
+
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSize = u * 0.072f
+        paint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        canvas.drawText("Ваш экран", cx, cy + u * 0.27f, paint)
+        paint.color = 0xFFA4A8B2.toInt()
+        paint.textSize = u * 0.038f
+        paint.typeface = Typeface.DEFAULT
+        canvas.drawText("Появится при записи или эфире", cx, cy + u * 0.34f, paint)
+
+        if (placeholderTexture == 0) placeholderTexture = texture(GLES20.GL_TEXTURE_2D)
+        else GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, placeholderTexture)
+        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, image, 0)
+        image.recycle()
+        placeholderSize = size
+        return placeholderTexture
     }
 
     private fun program(fragment: String): Int {
@@ -352,14 +417,13 @@ internal class Compositor(private val context: Context, target: Surface, private
         val mask = if (preview) null else SceneBus.panelMask.value
         // Пока панель открыта, копия выбранного приложения не обновляется: в ней не должно быть панели
         if (gated && mask == null) hold(app, source)
+        else if (!preview && mask == null) keep(source) // чтобы переход с «Весь экран» не давал чёрный кадр
         val shielded = mask?.let { shield(it, gated, source) }
         if (mask == null) {
             frozen = false
             if (!preview && screenFrames > 0) sawClean = true
         }
-        if (gated || mask != null) {
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, if (composed) scene.fbo else 0)
-        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, if (composed) scene.fbo else 0)
         GLES20.glViewport(0, 0, w, h)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -388,7 +452,7 @@ internal class Compositor(private val context: Context, target: Surface, private
                 if (!layer.visible) continue
                 val frame = SceneBus.lastFrame
                 if (preview && frame != null) drawLastFrame(layer, frame, source)
-                else if (preview) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, placeholder, identity, source.first, source.second)
+                else if (preview) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, placeholder(source), identity, source.first, source.second)
                 else if (mask != null) {
                     // Нет чистого кадра: оставляем чёрный фон, а не экран с панелью
                     shielded?.let {
