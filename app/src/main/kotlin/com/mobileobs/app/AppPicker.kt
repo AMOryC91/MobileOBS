@@ -49,7 +49,7 @@ fun AppPicker(close: () -> Unit, pick: (String, String) -> Unit) {
         title = { Text("Выбор приложения") },
         text = {
             Column {
-                Text("Это же приложение выберите в системном окне при запуске (Android 14 QPR2+).")
+                Text("Захватывается весь экран, но в кадр попадает только выбранное приложение.")
                 OutlinedTextField(query, { query = it }, label = { Text("Поиск") }, singleLine = true)
                 val list = apps
                 if (list == null) CircularProgressIndicator()

@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobileobs.domain.VideoSettings
+import com.mobileobs.media.AppGate
 import com.mobileobs.media.Recorder
 import com.mobileobs.media.RecordingService
 import com.mobileobs.media.Status
@@ -44,6 +45,8 @@ fun RecordingPanel(vm: StudioViewModel) {
     val time = "%02d:%02d".format(state.seconds / 60, state.seconds % 60)
     Text("Запись: ${state.status}  $time")
     if (state.message.isNotEmpty()) Text(state.message)
+    val info by com.mobileobs.media.SceneBus.captureInfo.collectAsStateWithLifecycle()
+    if (info.isNotEmpty()) Text(info)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.status == Status.IDLE) {
             Button(enabled = !finishing, onClick = {
@@ -80,16 +83,17 @@ fun rememberCapture(video: VideoSettings, record: Boolean, audio: Int, gop: Int,
         val manager = context.getSystemService(MediaProjectionManager::class.java)
         val app = savedApp(context).first
         com.mobileobs.media.SceneBus.captureApp = app
-        if (app.isNotEmpty() && Build.VERSION.SDK_INT < 34) {
-            Toast.makeText(context, "Захват одного приложения требует Android 14 QPR2+. Выберите «Весь экран».",
+        if (app.isNotEmpty() && !AppGate.allowed(context)) {
+            Toast.makeText(context, "Включите Mobile OBS в списке и запустите захват ещё раз.",
                 Toast.LENGTH_LONG).show()
+            openUsageAccess(context)
             denied()
             return@rememberLauncherForActivityResult
         }
         capture.launch(
+            // Всегда весь экран, как в 0.4.0; приложение отслеживаем сами
             if (Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(
-                if (app.isEmpty()) android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()
-                else android.media.projection.MediaProjectionConfig.createConfigForUserChoice(),
+                android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay(),
             ) else manager.createScreenCaptureIntent(),
         )
     }
