@@ -237,7 +237,6 @@ class OverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStat
             setColor(if (blur) 0x99121222.toInt() else 0xF0121222.toInt())
             setStroke(dp(1), Color.argb(70, 160, 140, 255))
         })
-        if (Build.VERSION.SDK_INT >= 31) window.setBackgroundBlurRadius(dp(32))
         val view = ComposeView(dialog.context).apply {
             setContent { ObsTheme { OverlayPanel(scenes, ::selectScene, ::record, ::hidePanel) } }
         }
@@ -245,6 +244,8 @@ class OverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStat
         window.setWindowAnimations(0)
         window.setElevation(0f)
         dialog.setContentView(view)
+        // Только после setContentView: раньше у окна ещё нет DecorView, и вызов падает с NPE
+        if (Build.VERSION.SDK_INT >= 31) window.setBackgroundBlurRadius(dp(32))
         window.decorView.setViewTreeLifecycleOwner(this)
         window.decorView.setViewTreeViewModelStoreOwner(this)
         window.decorView.setViewTreeSavedStateRegistryOwner(this)
