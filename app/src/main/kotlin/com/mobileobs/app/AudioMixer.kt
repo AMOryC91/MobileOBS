@@ -11,7 +11,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobileobs.media.Mixer
 
 @Composable
-fun AudioMixer() {
+fun AudioMixer(stacked: Boolean = false) {
     val s by Mixer.settings.collectAsStateWithLifecycle()
     val m by Mixer.meters.collectAsStateWithLifecycle()
     val system: @Composable (Modifier) -> Unit = { modifier ->
@@ -26,7 +26,7 @@ fun AudioMixer() {
             { Mixer.settings.value = s.copy(micMute = it) },
             { Mixer.settings.value = s.copy(micGain = it) })
     }
-    if (LocalConfiguration.current.screenWidthDp >= 600) {
+    if (!stacked && LocalConfiguration.current.screenWidthDp >= 600) {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             system(Modifier.weight(1f))
             mic(Modifier.weight(1f))

@@ -128,7 +128,7 @@ private fun Layer.resized(hx: Int, hy: Int, delta: Offset, cw: Float, ch: Float)
 private fun angle(a: Float) = ((a + 540f) % 360f) - 180f
 
 @Composable
-private fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, select: (Long?) -> Unit) {
+internal fun Stage(vm: StudioViewModel, selected: Long?, modifier: Modifier, select: (Long?) -> Unit) {
     val context = LocalContext.current
     val layers by vm.layers.collectAsStateWithLifecycle(emptyList())
     val sizes by SceneBus.sizes.collectAsStateWithLifecycle()

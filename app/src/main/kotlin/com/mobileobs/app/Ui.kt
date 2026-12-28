@@ -36,7 +36,7 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
     }
     val host: @Composable (Modifier) -> Unit = { modifier ->
         NavHost(nav, startDestination = "Studio", modifier = modifier.padding(16.dp)) {
-            sections.forEach { route -> composable(route) { Screen(route, vm) } }
+            sections.forEach { route -> composable(route) { Screen(route, vm) { open("Streaming") } } }
         }
     }
     Surface(Modifier.fillMaxSize()) {
@@ -59,12 +59,12 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
 }
 
 @Composable
-private fun Screen(route: String, vm: StudioViewModel) {
+private fun Screen(route: String, vm: StudioViewModel, openStreaming: () -> Unit) {
+    if (route == "Studio") return StudioScreen(vm, openStreaming)
     if (route == "Scenes" || route == "Sources") return SceneEditor(vm)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when (route) {
-            "Studio" -> Studio(vm)
             "Recording" -> RecordingPanel(vm)
             "Streaming" -> StreamPanel(vm)
             "Video Output" -> OutputPanel(vm)
@@ -77,21 +77,6 @@ private fun Screen(route: String, vm: StudioViewModel) {
             else -> Text("$route: пока не реализовано, см. ROADMAP.md")
         }
     }
-}
-
-@Composable
-private fun Studio(vm: StudioViewModel) {
-    val scenes by vm.scenes.collectAsStateWithLifecycle(emptyList())
-    val active by vm.activeId.collectAsStateWithLifecycle(null)
-    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black),
-        contentAlignment = Alignment.Center) {
-        Text(scenes.find { it.id == active }?.name ?: "Сцена не выбрана", color = Color.White)
-    }
-    scenes.forEach {
-        FilterChip(selected = it.id == active, onClick = { vm.select(it.id) },
-            label = { Text(it.name) })
-    }
-    RecordingPanel(vm)
 }
 
 @Composable
