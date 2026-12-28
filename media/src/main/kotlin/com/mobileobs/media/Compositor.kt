@@ -11,6 +11,7 @@ import com.mobileobs.domain.Backdrop
 import com.mobileobs.domain.OutputSettings
 import com.mobileobs.domain.contentSize
 import com.mobileobs.domain.coverVisible
+import com.mobileobs.domain.fadeStep
 import com.mobileobs.domain.fitBox
 import android.net.Uri
 import android.opengl.*
@@ -26,7 +27,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 class LastFrame(val pixels: ByteBuffer, val width: Int, val height: Int)
 
+/** Защита от попадания панели в кадр. rects: доли экрана (лево, верх, право, низ). */
+class PanelMask(val freeze: Boolean, val rects: List<FloatArray> = emptyList())
+
 object SceneBus {
+    val panelMask = MutableStateFlow<PanelMask?>(null)
+    /** Последняя маска, с которой композитор уже отдал кадр. */
+    @Volatile var panelMaskSeen: PanelMask? = null
     /** null: по слою сцены, "": весь экран, иначе пакет приложения. */
     @Volatile var captureApp: String? = null
     val frameSize = MutableStateFlow(1280 to 720)
@@ -41,6 +48,10 @@ object SceneBus {
     /** Захват без композитора, как в 0.2.0. Действует со следующего запуска захвата. */
     val directCapture = MutableStateFlow(false)
     val captureInfo = MutableStateFlow("")
+    /** Приватность: размывается кадр, уходящий в запись и эфир. */
+    val privacy = MutableStateFlow(false)
+    /** true, пока идёт прямой захват без композитора: сцены и приватность недоступны. */
+    val directSession = MutableStateFlow(false)
     val layers = MutableStateFlow<List<Layer>>(emptyList())
     /** Размеры исходных картинок слоёв: нужны редактору для рамки выделения. */
     val sizes = MutableStateFlow<Map<Long, Pair<Int, Int>>>(emptyMap())
@@ -338,8 +349,15 @@ internal class Compositor(private val context: Context, target: Surface, private
         val app = SceneBus.captureApp
             ?: SceneBus.layers.value.find { it.type == LayerType.SCREEN }?.content.orEmpty()
         val gated = !preview && app.isNotEmpty()
-        if (gated) {
-            hold(app, source)
+        val mask = if (preview) null else SceneBus.panelMask.value
+        // Пока панель открыта, копия выбранного приложения не обновляется: в ней не должно быть панели
+        if (gated && mask == null) hold(app, source)
+        val shielded = mask?.let { shield(it, gated, source) }
+        if (mask == null) {
+            frozen = false
+            if (!preview && screenFrames > 0) sawClean = true
+        }
+        if (gated || mask != null) {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, if (composed) scene.fbo else 0)
         }
         GLES20.glViewport(0, 0, w, h)
@@ -347,7 +365,7 @@ internal class Compositor(private val context: Context, target: Surface, private
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        if (!preview && screenFrames > 0 && (!gated || hasHeld)) snapshot(gated)
+        if (!preview && mask == null && screenFrames > 0 && (!gated || hasHeld)) snapshot(gated)
         var layers = SceneBus.layers.value.sortedBy { it.order }
         if (layers.none { it.type == LayerType.SCREEN }) {
             layers = listOf(Layer(sceneId = 0, type = LayerType.SCREEN, name = "")) + layers
@@ -371,7 +389,12 @@ internal class Compositor(private val context: Context, target: Surface, private
                 val frame = SceneBus.lastFrame
                 if (preview && frame != null) drawLastFrame(layer, frame, source)
                 else if (preview) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, placeholder, identity, source.first, source.second)
-                else if (gated) {
+                else if (mask != null) {
+                    // Нет чистого кадра: оставляем чёрный фон, а не экран с панелью
+                    shielded?.let {
+                        quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, it.id, flip, it.width, it.height)
+                    }
+                } else if (gated) {
                     if (hasHeld) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, held.id, flip, held.width, held.height)
                 } else quad(layer, screenProgram, OES, screenId, screenMatrix, source.first, source.second)
                 continue
@@ -415,12 +438,14 @@ internal class Compositor(private val context: Context, target: Surface, private
             textures.remove(key)?.let { GLES20.glDeleteTextures(1, intArrayOf(it.first), 0) }
         }
         if (composed) {
+            if (!preview) applyPrivacy()
             w = canvasW
             h = canvasH
             compose()
         }
         EGLExt.eglPresentationTimeANDROID(display, window, System.nanoTime())
         EGL14.eglSwapBuffers(display, window)
+        if (mask != null) SceneBus.panelMaskSeen = mask
     }
 
     private fun quad(layer: Layer, program: Int, target: Int, id: Int, matrix: FloatArray, bw: Int, bh: Int) {
@@ -587,6 +612,98 @@ internal class Compositor(private val context: Context, target: Surface, private
         GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "d"), dx, dy)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         attributes.forEach { GLES20.glDisableVertexAttribArray(it.first) }
+    }
+
+    private val privacyA = Frame()
+    private val privacyB = Frame()
+    private val privacyMid = Frame()
+    private var privacyAmount = 0f
+    private var privacyAt = 0L
+
+    /** Сильное размытие всей сцены с плавным переходом. Вызывается до compose(). */
+    private fun applyPrivacy() {
+        val on = SceneBus.privacy.value
+        val now = System.nanoTime()
+        // Новый композитор при включённой приватности сразу размыт: чёткий кадр не уходит
+        privacyAmount = if (privacyAt == 0L) { if (on) 1f else 0f }
+        else fadeStep(privacyAmount, on, (now - privacyAt) / 1e9f)
+        privacyAt = now
+        if (privacyAmount <= 0f) return
+        val soft = strongBlur(scene)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, scene.fbo)
+        GLES20.glViewport(0, 0, scene.width, scene.height)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendColor(0f, 0f, 0f, privacyAmount)
+        GLES20.glBlendFunc(GLES20.GL_CONSTANT_ALPHA, GLES20.GL_ONE_MINUS_CONSTANT_ALPHA)
+        pass(copyProgram, soft.id)
+    }
+
+    /** Сильно размытая уменьшенная копия кадра. */
+    private fun strongBlur(from: Frame): Frame {
+        // Короткая сторона всегда 45 px: сила размытия не зависит от разрешения
+        val k = 45f / minOf(from.width, from.height)
+        val smallW = maxOf(2, Math.round(from.width * k))
+        val smallH = maxOf(2, Math.round(from.height * k))
+        privacyMid.resize(smallW * 4, smallH * 4)
+        privacyA.resize(smallW, smallH)
+        privacyB.resize(smallW, smallH)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glViewport(0, 0, smallW * 4, smallH * 4)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, privacyMid.fbo)
+        pass(copyProgram, from.id)
+        GLES20.glViewport(0, 0, smallW, smallH)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, privacyA.fbo)
+        pass(copyProgram, privacyMid.id)
+        repeat(4) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, privacyB.fbo)
+            pass(blurProgram, privacyA.id, dx = 1.4f / smallW)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, privacyA.fbo)
+            pass(blurProgram, privacyB.id, dy = 1.4f / smallH)
+        }
+        return privacyA
+    }
+
+    private val clean = Frame()
+    private var frozen = false
+    /** Был ли кадр без панели: только тогда текущий экран можно заморозить. */
+    private var sawClean = false
+
+    /** Копия экрана без панели: замороженная или с размытыми областями. */
+    private fun shield(mask: PanelMask, gated: Boolean, source: Pair<Int, Int>): Frame? {
+        if (mask.freeze && frozen) return clean
+        if (screenFrames == 0L || (gated && !hasHeld) || (mask.freeze && !sawClean)) return null
+        val size = if (gated) held.width to held.height else source
+        clean.resize(size.first, size.second)
+        GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, clean.fbo)
+        GLES20.glViewport(0, 0, clean.width, clean.height)
+        if (gated) pass(copyProgram, held.id)
+        else {
+            val canvasW = w
+            val canvasH = h
+            w = clean.width
+            h = clean.height
+            quad(full, screenProgram, OES, screenId, screenMatrix, 0, 0)
+            w = canvasW
+            h = canvasH
+        }
+        if (mask.freeze) frozen = true
+        else {
+            frozen = false
+            val soft = strongBlur(clean)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, clean.fbo)
+            GLES20.glViewport(0, 0, clean.width, clean.height)
+            GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+            mask.rects.forEach { (l, t, r, b) ->
+                val x = kotlin.math.floor(l * clean.width).toInt()
+                val y = kotlin.math.floor((1 - b) * clean.height).toInt()
+                GLES20.glScissor(x, y, kotlin.math.ceil(r * clean.width).toInt() - x,
+                    kotlin.math.ceil((1 - t) * clean.height).toInt() - y)
+                pass(copyProgram, soft.id)
+            }
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST)
+        }
+        return clean
     }
 
     /** Фон (чёрный или размытая копия) и целый кадр сцены поверх. */

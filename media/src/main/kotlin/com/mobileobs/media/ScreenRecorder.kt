@@ -60,7 +60,8 @@ internal class ScreenRecorder(
     }
 
     // Фильтр по приложению работает только через Compositor
-    private val direct = SceneBus.directCapture.value && SceneBus.captureApp.isNullOrEmpty()
+    private val direct = SceneBus.directCapture.value && SceneBus.captureApp.isNullOrEmpty() &&
+        SceneBus.panelMask.value == null // открытую панель можно скрыть только через композитор
 
     private fun open(metrics: DisplayMetrics, v: VideoSettings, gop: Int, mime: String, cbr: Boolean = false): Encoder {
         // Прямой режим, как в 0.2.0: размер по экрану, без холста
@@ -173,6 +174,7 @@ internal class ScreenRecorder(
 
     override fun run() {
         Streamer.reset()
+        SceneBus.directSession.value = direct
         var gl: Compositor? = null
         var display: VirtualDisplay? = null
         var rec: Encoder? = null
@@ -376,6 +378,8 @@ internal class ScreenRecorder(
             runCatching { projection.stop() }
             SceneBus.screenSize.value = 0 to 0
             SceneBus.captureInfo.value = ""
+            SceneBus.privacy.value = false
+            SceneBus.directSession.value = false
             failure?.let { Recorder.state.value = RecordingState(message = "Ошибка захвата: $it") }
             onFinished()
         }

@@ -29,7 +29,7 @@ class RecordingService : Service() {
                 else if (intent.getBooleanExtra("record", false)) recorder?.recordWanted = true
             RECORD -> recorder?.recordWanted = true
             PAUSE -> recorder?.let { it.paused = !it.paused }
-            STOP -> recorder?.recordWanted = false
+            STOP -> recorder?.let { it.recordWanted = false; it.paused = false }
             STOP_STREAM -> Streamer.stop()
         }
         if (recorder == null) stopSelf()
