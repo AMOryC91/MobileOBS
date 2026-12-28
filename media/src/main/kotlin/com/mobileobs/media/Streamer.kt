@@ -25,6 +25,7 @@ data class StreamState(
     val info: String = "",
     val fps: Int = 0,
     val droppedVideo: Long = 0,
+    val videoSent: Long = 0,
     val droppedAudio: Long = 0,
     val audioPerSecond: Long = 0,
     val error: String = "",
@@ -72,6 +73,7 @@ object Streamer {
 
     private val encodedBytes = AtomicLong()
     private val audioPackets = AtomicLong()
+    private val videoPackets = AtomicLong()
     private var lastBytes = 0L
     private var lastAudio = 0L
 
@@ -119,6 +121,7 @@ object Streamer {
         droppedAudioBefore = 0
         encodedBytes.set(0)
         audioPackets.set(0)
+        videoPackets.set(0)
         lastBytes = 0
         lastAudio = 0
         state.value = StreamState("Подготовка…", active = true)
@@ -231,6 +234,7 @@ object Streamer {
         state.value = state.value.copy(
             bytes = bytes, encoderBps = (bytes - lastBytes) * 8, audioPerSecond = packets - lastAudio,
             droppedVideo = droppedVideo,
+            videoSent = videoPackets.get(),
             droppedAudio = droppedAudioBefore + (current?.client?.droppedAudioFrames ?: 0L),
         )
         lastBytes = bytes
@@ -261,7 +265,10 @@ object Streamer {
         val copy = ByteBuffer.allocateDirect(info.size).put(source)
         copy.flip()
         val meta = MediaCodec.BufferInfo().apply { set(0, info.size, time, info.flags) }
-        if (isVideo) target.client.sendVideo(copy, meta) else {
+        if (isVideo) {
+            target.client.sendVideo(copy, meta)
+            videoPackets.incrementAndGet()
+        } else {
             target.client.sendAudio(copy, meta)
             audioPackets.incrementAndGet()
         }
