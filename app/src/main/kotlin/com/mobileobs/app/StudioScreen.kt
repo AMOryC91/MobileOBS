@@ -147,7 +147,10 @@ fun StudioScreen(vm: StudioViewModel, openStreaming: () -> Unit) {
             val panel: @Composable (Modifier) -> Unit = { m ->
                 Column(m) {
                     ScrollableTabRow(tab, edgePadding = 0.dp) {
-                        titles.forEachIndexed { i, t -> Tab(tab == i, { tab = i }, text = { Text(t, maxLines = 1) }) }
+                        val marks = listOf(Icons.Rounded.PlayArrow, Icons.Rounded.Movie, Icons.Rounded.Layers, Icons.Rounded.GraphicEq)
+                        titles.forEachIndexed { i, t ->
+                            Tab(tab == i, { tab = i }, text = { Text(t, maxLines = 1) }, icon = { Icon(marks[i], null) })
+                        }
                     }
                     Box3(titles[tab], Modifier.weight(1f).fillMaxWidth(),
                         listOf(controls, scenes, sources, mixer)[tab])

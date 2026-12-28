@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.PersistableBundle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -175,26 +176,38 @@ fun StreamPanel(vm: StudioViewModel) {
         changes++
     }
 
-    val header: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Rounded.Sensors, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
-            Column(Modifier.weight(1f)) {
-                Text("Трансляция", style = MaterialTheme.typography.titleLarge)
-                Text("Настройка и управление прямой трансляцией (RTMP)", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val phone = isPhone()
+    val actions: @Composable RowScope.() -> Unit = {
+        val size = if (phone) Modifier.weight(1f) else Modifier
+        val padding = PaddingValues(horizontal = if (phone) 8.dp else 24.dp)
+        Box(size) {
+            var open by remember { mutableStateOf(false) }
+            OutlinedButton({ open = true }, if (phone) Modifier.fillMaxWidth() else Modifier,
+                contentPadding = padding) {
+                Icon(Icons.Rounded.Folder, null); Text(" Профили", maxLines = 1)
             }
-            Box {
-                var open by remember { mutableStateOf(false) }
-                OutlinedButton({ open = true }) { Icon(Icons.Rounded.Folder, null); Text(" Профили") }
-                ObsMenu(open, { open = false }) {
-                    profiles.forEachIndexed { i, item ->
-                        DropdownMenuItem({ Text(item.name) }, { index = i; visible = false; open = false; changes++ })
-                    }
+            ObsMenu(open, { open = false }) {
+                profiles.forEachIndexed { i, item ->
+                    DropdownMenuItem({ Text(item.name) }, { index = i; visible = false; open = false; changes++ })
                 }
             }
-            Button({ add(Profile("Новый профиль", "", "", 5, 5)); dialog = "rename" }) {
-                Icon(Icons.Rounded.Add, null); Text(" Создать профиль")
+        }
+        Button({ add(Profile("Новый профиль", "", "", 5, 5)); dialog = "rename" }, size, contentPadding = padding) {
+            Icon(Icons.Rounded.Add, null); Text(if (phone) " Создать" else " Создать профиль", maxLines = 1)
+        }
+    }
+    val header: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (!phone) {
+                Icon(Icons.Rounded.Sensors, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f)) {
+                    Text("Трансляция", style = MaterialTheme.typography.titleLarge)
+                    Text("Настройка и управление прямой трансляцией (RTMP)", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
+            actions()
         }
     }
 
@@ -235,17 +248,27 @@ fun StreamPanel(vm: StudioViewModel) {
             Text(time)
         }
         if (state.error.isNotEmpty()) Text(state.error, color = MaterialTheme.colorScheme.error)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val privacyTile: @Composable RowScope.() -> Unit = {
             Quick(Icons.Rounded.VisibilityOff, "Приватность", if (privacy) "Вкл" else "Выкл", privacy,
                 running && !direct) { SceneBus.privacy.value = !privacy }
+        }
+        val hideTile: @Composable RowScope.() -> Unit = {
             Quick(Icons.Rounded.PictureInPicture, "Скрытие панели",
                 if (hide == HideMode.FREEZE) "Заморозка" else "Размытие", false) {
                 setHideMode(context, if (hide == HideMode.FREEZE) HideMode.BLUR else HideMode.FREEZE)
             }
+        }
+        val voiceTile: @Composable RowScope.() -> Unit = {
             Quick(Icons.Rounded.Mic, "Войсченджер", if (voice.on) voice.preset.title else "Выкл", voice.on) {
                 dialog = "voice"
             }
+        }
+        val statsTile: @Composable RowScope.() -> Unit = {
             Quick(Icons.Rounded.BarChart, "Статистика", "Подробно", false) { dialog = "stats" }
+        }
+        val tiles = listOf(privacyTile, hideTile, voiceTile, statsTile)
+        tiles.chunked(if (phone) 2 else 4).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { row.forEach { it() } }
         }
         Card {
             Text("Статистика эфира", Modifier.padding(10.dp), style = MaterialTheme.typography.titleSmall)
@@ -276,13 +299,14 @@ fun StreamPanel(vm: StudioViewModel) {
                     }
                 }
                 Text("Платформа / RTMP", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(if (phone) Modifier.horizontalScroll(rememberScrollState()) else Modifier,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("YouTube" to YOUTUBE, "Twitch" to TWITCH, "Custom RTMP" to null).forEach { (label, url) ->
                         val selected = if (url == null) custom else p.url == url
                         FilterChip(selected, {
                             if (custom) customUrl = p.url
                             update(p.copy(url = url ?: if (custom) p.url else customUrl))
-                        }, { Text(label, maxLines = 1) }, Modifier.weight(1f).height(42.dp))
+                        }, { Text(label, maxLines = 1) }, (if (phone) Modifier else Modifier.weight(1f)).height(42.dp))
                     }
                 }
                 OutlinedTextField(p.url, { update(p.copy(url = it)) }, Modifier.fillMaxWidth(),

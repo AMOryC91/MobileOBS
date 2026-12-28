@@ -20,9 +20,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @Composable
 fun ScreenHeader(icon: ImageVector, title: String, actions: @Composable RowScope.() -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(icon, null, Modifier.size(32.dp))
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, maxLines = 1)
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+        if (!isPhone()) {
+            Icon(icon, null, Modifier.size(32.dp))
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, maxLines = 1)
+        }
         actions()
     }
 }

@@ -119,11 +119,14 @@ fun SourcesScreen(vm: StudioViewModel) {
                     }
                     props(Modifier.width(side).fillMaxHeight())
                 }
-            } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                preview(Modifier.weight(1f).fillMaxWidth())
-                list(Modifier.weight(0.7f).fillMaxWidth())
-                tools()
-                props(Modifier.weight(1f).fillMaxWidth())
+            } else {
+                val square = this@BoxWithConstraints.maxWidth * 0.75f
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    preview(Modifier.fillMaxWidth().height(square))
+                    list(Modifier.fillMaxWidth().height(200.dp))
+                    tools()
+                    props(Modifier.fillMaxWidth().height(400.dp))
+                }
             }
         }
     }

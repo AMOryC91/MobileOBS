@@ -1,6 +1,9 @@
 package com.mobileobs.app
 
 import com.mobileobs.core.ObsGradient
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.graphics.RectangleShape
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -42,11 +45,16 @@ private val icons = listOf(
 )
 
 @Composable
+fun isPhone(): Boolean = LocalConfiguration.current.let { minOf(it.screenWidthDp, it.screenHeightDp) < 600 }
+
+@Composable
 fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
     val nav = rememberNavController()
     val current = nav.currentBackStackEntryAsState().value?.destination?.route ?: "Studio"
     val config = LocalConfiguration.current
-    val wide = config.screenWidthDp >= 600
+    val phone = isPhone()
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
     val compact = config.screenWidthDp < 1000 || config.screenHeightDp < 500
     fun open(route: String) {
         // Повторный переход на открытый экран пересоздавал его, и списки переставали обновляться
@@ -66,7 +74,7 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
     MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(surface = Color(0x0FFFFFFF))) {
     Surface(Modifier.fillMaxSize().background(ObsGradient), color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface) {
-        if (wide) Column(Modifier.safeDrawingPadding()) {
+        if (!phone) Column(Modifier.safeDrawingPadding()) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.logo), null, Modifier.size(32.dp).clip(CircleShape))
                 Text("Vibe OBS", Modifier.padding(start = 12.dp).weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -89,13 +97,39 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
                 }
                 host(Modifier.weight(1f))
             }
-        } else Column(Modifier.safeDrawingPadding()) {
-            ScrollableTabRow(selectedTabIndex = sections.indexOf(current).coerceAtLeast(0)) {
-                sections.forEach {
-                    Tab(selected = it == current, onClick = { open(it) }, text = { Text(names[sections.indexOf(it)]) })
+        } else ModalNavigationDrawer(
+            drawerState = drawer,
+            gesturesEnabled = drawer.isOpen,
+            drawerContent = {
+                ModalDrawerSheet(Modifier.width(280.dp).background(ObsGradient),
+                    drawerShape = RectangleShape, drawerContainerColor = Color.Transparent,
+                    drawerContentColor = MaterialTheme.colorScheme.onSurface) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(8.dp)) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Image(painterResource(R.drawable.logo), null, Modifier.size(32.dp).clip(CircleShape))
+                            Text("Vibe OBS", Modifier.padding(start = 12.dp), style = MaterialTheme.typography.titleMedium)
+                        }
+                        sections.forEachIndexed { i, it ->
+                            NavigationDrawerItem(label = { Text(names[i], maxLines = 1) }, selected = it == current,
+                                onClick = { open(it); scope.launch { drawer.close() } },
+                                icon = { Icon(icons[i], null) }, shape = MaterialTheme.shapes.medium)
+                        }
+                    }
                 }
+            },
+        ) {
+            Column(Modifier.safeDrawingPadding()) {
+                val index = sections.indexOf(current).coerceAtLeast(0)
+                Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    IconButton({ scope.launch { drawer.open() } }) { Icon(Icons.Rounded.Menu, "Меню") }
+                    Icon(icons[index], null, Modifier.padding(start = 4.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text(names[index], Modifier.padding(start = 12.dp), maxLines = 1,
+                        style = MaterialTheme.typography.titleMedium)
+                }
+                host(Modifier.weight(1f))
             }
-            host(Modifier.weight(1f))
+            BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
         }
     }
     }
