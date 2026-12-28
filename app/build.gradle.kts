@@ -12,8 +12,8 @@ android {
         applicationId = "com.mobileobs.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 31
-        versionName = "0.14.0"
+        versionCode = 32
+        versionName = "0.15.0"
     }
     // Постоянный ключ: обновления ставятся поверх. Не удалять и не заменять.
     signingConfigs {
