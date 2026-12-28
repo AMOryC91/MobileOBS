@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -25,6 +27,12 @@ private val sections = listOf(
     "Recording", "Streaming", "Video Output", "Settings", "Diagnostics",
 )
 
+private val icons = listOf(
+    Icons.Rounded.Dashboard, Icons.Rounded.Movie, Icons.Rounded.Layers,
+    Icons.Rounded.GraphicEq, Icons.Rounded.FiberManualRecord, Icons.Rounded.Sensors,
+    Icons.Rounded.AspectRatio, Icons.Rounded.Settings, Icons.Rounded.MonitorHeart,
+)
+
 @Composable
 fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
     val nav = rememberNavController()
@@ -35,15 +43,20 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
         launchSingleTop = true
     }
     val host: @Composable (Modifier) -> Unit = { modifier ->
-        NavHost(nav, startDestination = "Studio", modifier = modifier.padding(16.dp)) {
+        NavHost(nav, startDestination = "Studio", modifier = modifier.padding(8.dp)) {
             sections.forEach { route -> composable(route) { Screen(route, vm) { open("Streaming") } } }
         }
     }
     Surface(Modifier.fillMaxSize()) {
         if (wide) Row(Modifier.safeDrawingPadding()) {
-            Column(Modifier.width(160.dp).verticalScroll(rememberScrollState())) {
-                sections.forEach {
-                    TextButton(onClick = { open(it) }, enabled = it != current) { Text(it) }
+            NavigationRail(Modifier.width(104.dp), containerColor = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    sections.forEachIndexed { i, it ->
+                        NavigationRailItem(selected = it == current, onClick = { open(it) },
+                            modifier = Modifier.width(104.dp),
+                            icon = { Icon(icons[i], null) },
+                            label = { Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 1) })
+                    }
                 }
             }
             host(Modifier.weight(1f))
@@ -63,18 +76,20 @@ private fun Screen(route: String, vm: StudioViewModel, openStreaming: () -> Unit
     if (route == "Studio") return StudioScreen(vm, openStreaming)
     if (route == "Scenes" || route == "Sources") return SceneEditor(vm)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        when (route) {
-            "Recording" -> RecordingPanel(vm)
-            "Streaming" -> StreamPanel(vm)
-            "Video Output" -> OutputPanel(vm)
-            "Audio Mixer" -> AudioMixer()
-            "Settings" -> Settings(vm)
-            "Diagnostics" -> {
-                Text("Видеоэнкодеры устройства", style = MaterialTheme.typography.titleMedium)
-                vm.encoders.forEach { Text(it) }
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Panel(route, Modifier.widthIn(max = 840.dp).fillMaxWidth()) {
+            when (route) {
+                "Recording" -> RecordingPanel(vm)
+                "Streaming" -> StreamPanel(vm)
+                "Video Output" -> OutputPanel(vm)
+                "Audio Mixer" -> AudioMixer()
+                "Settings" -> Settings(vm)
+                "Diagnostics" -> {
+                    Text("Видеоэнкодеры устройства", style = MaterialTheme.typography.titleMedium)
+                    vm.encoders.forEach { Text(it); HorizontalDivider() }
+                }
+                else -> Text("$route: пока не реализовано, см. ROADMAP.md")
             }
-            else -> Text("$route: пока не реализовано, см. ROADMAP.md")
         }
     }
 }
@@ -88,7 +103,7 @@ fun Scenes(vm: StudioViewModel) {
     var doomed by remember { mutableStateOf<Long?>(null) }
     scenes.forEach {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(it.name, Modifier.weight(1f))
+            Text(it.name, Modifier.weight(1f), maxLines = 1)
             TextButton(onClick = { vm.select(it.id) }) { Text("Выбрать") }
             TextButton(onClick = { vm.duplicate(it) }) { Text("⧉") }
             TextButton(onClick = { vm.rename(it.id, name) }, enabled = name.isNotBlank()) { Text("✎") }

@@ -43,13 +43,24 @@ fun RecordingPanel(vm: StudioViewModel) {
         Recorder.state.value = Recorder.state.value.copy(message = "Захват экрана отклонён")
     }
     val time = "%02d:%02d".format(state.seconds / 60, state.seconds % 60)
-    Text("Запись: ${state.status}  $time")
+    val tint = when (state.status) {
+        Status.RECORDING -> com.mobileobs.core.Live
+        Status.PAUSED -> com.mobileobs.core.Warn
+        else -> androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Text(when (state.status) {
+        Status.IDLE -> "Готов к записи"
+        Status.RECORDING -> "● Идёт запись"
+        Status.PAUSED -> "Пауза"
+        Status.SAVING -> "Сохранение…"
+    }, color = tint)
+    Text(time, color = tint, style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
     if (state.message.isNotEmpty()) Text(state.message)
     val info by com.mobileobs.media.SceneBus.captureInfo.collectAsStateWithLifecycle()
     if (info.isNotEmpty()) Text(info)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.status == Status.IDLE) {
-            Button(enabled = !finishing, onClick = {
+            Button(enabled = !finishing, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = com.mobileobs.core.Live), onClick = {
                 if (running) context.startService(RecordingService.command(context, RecordingService.RECORD))
                 else start()
             }) { Text("START RECORDING") }

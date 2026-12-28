@@ -58,7 +58,9 @@ private fun Channel(
             Text("$title ${(gain * 100).toInt()}%", Modifier.weight(1f))
             FilterChip(mute, { setMute(!mute) }, { Text("Mute") })
         }
-        LinearProgressIndicator(progress = { level.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+        LinearProgressIndicator(progress = { level.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(6.dp),
+            color = if (level > 0.9f) com.mobileobs.core.Live else if (level > 0.7f) com.mobileobs.core.Warn
+            else com.mobileobs.core.Good)
         Slider(gain, setGain, valueRange = 0f..2f)
         Text(state)
     }

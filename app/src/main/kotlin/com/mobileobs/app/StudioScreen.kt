@@ -1,6 +1,8 @@
 package com.mobileobs.app
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -24,11 +26,20 @@ fun StudioScreen(vm: StudioViewModel, openStreaming: () -> Unit) {
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (maxWidth > maxHeight && maxWidth >= 600.dp) {
-            val side = if (maxWidth >= 840.dp) 340.dp else maxWidth * 0.42f
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    Stage(vm, selected, Modifier.weight(3f).fillMaxWidth()) { selected = it }
-                    Docks(listOf(scenes, mixer), Modifier.weight(2f).fillMaxWidth())
+            val side = if (maxWidth >= 840.dp) 300.dp else maxWidth * 0.4f
+            val three = maxWidth - side >= 640.dp
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(Modifier.weight(3f).fillMaxWidth(), color = Color.Black,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))) {
+                        Stage(vm, selected, Modifier.fillMaxSize().padding(1.dp)) { selected = it }
+                    }
+                    if (three) Row(Modifier.weight(2f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(scenes, sources, mixer).forEach {
+                            Docks(listOf(it), Modifier.weight(if (it === mixer) 1.4f else 1f).fillMaxHeight())
+                        }
+                    } else Docks(listOf(scenes, mixer), Modifier.weight(2f).fillMaxWidth())
                 }
                 Docks(listOf(controls, sources), Modifier.width(side).fillMaxHeight())
             }
@@ -43,16 +54,22 @@ fun StudioScreen(vm: StudioViewModel, openStreaming: () -> Unit) {
 private fun Docks(docks: List<Dock>, modifier: Modifier) {
     var tab by rememberSaveable { mutableStateOf(0) }
     val index = tab.coerceIn(0, docks.lastIndex)
-    Column(modifier) {
-        TabRow(selectedTabIndex = index) {
-            docks.forEachIndexed { i, d ->
-                Tab(selected = i == index, onClick = { tab = i }, text = { Text(d.title, maxLines = 1) })
+    Surface(modifier, shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        Column {
+            if (docks.size == 1) {
+                Text(docks[0].title, Modifier.padding(12.dp, 8.dp), style = MaterialTheme.typography.titleSmall)
+                HorizontalDivider()
+            } else TabRow(selectedTabIndex = index) {
+                docks.forEachIndexed { i, d ->
+                    Tab(selected = i == index, onClick = { tab = i }, text = { Text(d.title, maxLines = 1) })
+                }
             }
-        }
-        key(docks[index].title) {
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(top = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                docks[index].content(this)
+            key(docks[index].title) {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    docks[index].content(this)
+                }
             }
         }
     }
