@@ -12,6 +12,8 @@ import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.media.projection.MediaProjection
 import com.mobileobs.domain.PauseClock
+import com.mobileobs.domain.VoiceChanger
+import com.mobileobs.domain.VoiceSettings
 import com.mobileobs.domain.toPcm
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.abs
@@ -27,6 +29,9 @@ data class AudioMeters(
     val systemState: String = "не записывается", val micState: String = "не записывается",
     val effects: String = "",
 )
+object Voice {
+    val settings = MutableStateFlow(VoiceSettings())
+}
 object Mixer {
     val settings = MutableStateFlow(AudioSettings())
     val meters = MutableStateFlow(AudioMeters())
@@ -75,17 +80,25 @@ private class Source(private val create: () -> AudioRecord) {
         size -= n
     }
 
-    fun mix(into: FloatArray, gain: Float) {
+    private val scratch = FloatArray(CHUNK)
+
+    fun mix(into: FloatArray, gain: Float, voice: VoiceChanger? = null) {
         if (!primed && size < RATE * 60 / 1000) { level = 0f; return } // запас против опережения
         primed = size >= CHUNK
         val n = minOf(size, CHUNK)
         var raw = 0
         for (i in 0 until n) {
-            into[i] += fifo[i] * gain
+            scratch[i] = fifo[i].toFloat()
             raw = maxOf(raw, abs(fifo[i].toInt()))
         }
+        voice?.process(scratch, n, Voice.settings.value)
+        var peak = 0f
+        for (i in 0 until n) {
+            into[i] += scratch[i] * gain
+            peak = maxOf(peak, abs(scratch[i]))
+        }
         drop(n)
-        level = (raw * gain / 32768f).coerceAtMost(1f)
+        level = (peak * gain / 32768f).coerceAtMost(1f)
         silent = if (raw == 0) silent + 1 else 0
     }
 
@@ -112,6 +125,7 @@ internal class AudioEngine(
         private set
     var done = false
         private set
+    private val voice = VoiceChanger(RATE)
     private var startUs = 0L
     private var frames = 0L
     private var last = -1L
@@ -191,7 +205,7 @@ internal class AudioEngine(
             }
             val sum = FloatArray(CHUNK)
             system.mix(sum, if (s.systemMute) 0f else s.systemGain)
-            mic.mix(sum, if (s.micMute) 0f else s.micGain)
+            mic.mix(sum, if (s.micMute) 0f else s.micGain, voice)
             frames += CHUNK
             if (pts != null) {
                 val buffer = codec.getInputBuffer(index)!!
