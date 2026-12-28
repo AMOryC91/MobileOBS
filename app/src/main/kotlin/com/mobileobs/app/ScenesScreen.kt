@@ -81,7 +81,7 @@ fun ScenesScreen(vm: StudioViewModel) {
                             }
                             Box {
                                 IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "Меню") }
-                                DropdownMenu(menu, { menu = false }) {
+                                ObsMenu(menu, { menu = false }) {
                                     DropdownMenuItem({ Text("Переименовать") },
                                         { menu = false; name = scene.name; renaming = scene.id })
                                     DropdownMenuItem({ Text("Дублировать") }, { menu = false; vm.duplicate(scene) })
@@ -113,14 +113,14 @@ fun ScenesScreen(vm: StudioViewModel) {
         }
     }
     renaming?.let { id ->
-        AlertDialog(onDismissRequest = { renaming = null },
+        ObsDialog(onDismissRequest = { renaming = null },
             title = { Text("Название сцены") },
             text = { OutlinedTextField(name, { name = it }, singleLine = true) },
             confirmButton = { TextButton({ vm.rename(id, name); renaming = null }, enabled = name.isNotBlank()) { Text("Сохранить") } },
             dismissButton = { TextButton({ renaming = null }) { Text("Отмена") } })
     }
     doomed?.let { id ->
-        AlertDialog(onDismissRequest = { doomed = null },
+        ObsDialog(onDismissRequest = { doomed = null },
             title = { Text("Удалить сцену и её источники?") },
             confirmButton = { TextButton({ vm.delete(id); doomed = null }) { Text("Удалить") } },
             dismissButton = { TextButton({ doomed = null }) { Text("Отмена") } })

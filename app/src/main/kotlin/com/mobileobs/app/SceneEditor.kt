@@ -57,7 +57,7 @@ fun SceneEditor(vm: StudioViewModel) {
             }
         }
     }
-    if (manage) AlertDialog(
+    if (manage) ObsDialog(
         onDismissRequest = { manage = false },
         confirmButton = { TextButton({ manage = false }) { Text("Готово") } },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) { Scenes(vm) } },

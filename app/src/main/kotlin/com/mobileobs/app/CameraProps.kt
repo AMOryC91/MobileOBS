@@ -15,7 +15,7 @@ import com.mobileobs.domain.Layer
 import com.mobileobs.media.CameraHub
 
 @Composable
-fun AddCamera(add: (String) -> Unit) {
+fun rememberAddCamera(add: (String) -> Unit): Pair<() -> Unit, String> {
     val context = LocalContext.current
     var message by remember { mutableStateOf("") }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -24,8 +24,7 @@ fun AddCamera(add: (String) -> Unit) {
         else if (first == null) message = "Камеры не найдены"
         else { message = ""; add(first.first) }
     }
-    TextButton({ ask.launch(Manifest.permission.CAMERA) }) { Text("+Камера") }
-    if (message.isNotEmpty()) Text(message)
+    return Pair({ ask.launch(Manifest.permission.CAMERA) }, message)
 }
 
 @Composable

@@ -186,7 +186,7 @@ fun StreamPanel(vm: StudioViewModel) {
             Box {
                 var open by remember { mutableStateOf(false) }
                 OutlinedButton({ open = true }) { Icon(Icons.Rounded.Folder, null); Text(" Профили") }
-                DropdownMenu(open, { open = false }) {
+                ObsMenu(open, { open = false }) {
                     profiles.forEachIndexed { i, item ->
                         DropdownMenuItem({ Text(item.name) }, { index = i; visible = false; open = false; changes++ })
                     }
@@ -389,11 +389,11 @@ fun StreamPanel(vm: StudioViewModel) {
 
     when (dialog) {
         "voice" -> VoiceDialog { dialog = "" }
-        "stats" -> AlertDialog({ dialog = "" }, { TextButton({ dialog = "" }) { Text("Закрыть") } },
+        "stats" -> ObsDialog({ dialog = "" }, { TextButton({ dialog = "" }) { Text("Закрыть") } },
             title = { Text("Статистика") }, text = { Details(state) })
         "rename" -> {
             var name by remember { mutableStateOf(p.name) }
-            AlertDialog({ dialog = "" }, {
+            ObsDialog({ dialog = "" }, {
                 TextButton({
                     val others = profiles.filterIndexed { i, _ -> i != index }.map { it.name }
                     update(p.copy(name = unique(name.trim(), others)))
@@ -402,7 +402,7 @@ fun StreamPanel(vm: StudioViewModel) {
             }, title = { Text("Название профиля") },
                 text = { OutlinedTextField(name, { name = it }, singleLine = true) })
         }
-        "delete" -> AlertDialog({ dialog = "" }, {
+        "delete" -> ObsDialog({ dialog = "" }, {
             TextButton({
                 profiles = profiles.filterIndexed { i, _ -> i != index }
                 index = 0
@@ -456,7 +456,7 @@ private fun <T> Pick(current: String, options: List<T>, label: (T) -> String, mo
             Text(current, Modifier.weight(1f), maxLines = 1)
             Icon(Icons.Rounded.KeyboardArrowDown, null)
         }
-        DropdownMenu(open, { open = false }) {
+        ObsMenu(open, { open = false }) {
             options.forEach { DropdownMenuItem({ Text(label(it)) }, { pick(it); open = false }) }
         }
     }

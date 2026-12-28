@@ -47,6 +47,9 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.mobileobs.core.ObsTheme
+import com.mobileobs.core.ObsGradientColors
+import com.mobileobs.core.ObsGradientStops
+import androidx.compose.ui.graphics.toArgb
 import com.mobileobs.domain.SceneRepository
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -234,8 +237,12 @@ class OverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStat
         window.setBackgroundDrawable(GradientDrawable().apply {
             cornerRadius = dp(28).toFloat()
             // Без системного размытия стекло плотнее, чтобы текст читался
-            setColor(if (blur) 0x99121222.toInt() else 0xF0121222.toInt())
-            setStroke(dp(1), Color.argb(70, 160, 140, 255))
+            // Тот же градиент, что и на главном экране; с размытием он полупрозрачный
+            orientation = GradientDrawable.Orientation.TL_BR
+            val alpha = if (blur) 0x99 else 0xF0
+            setColors(ObsGradientColors.map { (it.toArgb() and 0xFFFFFF) or (alpha shl 24) }.toIntArray(),
+                ObsGradientStops.toFloatArray())
+            setStroke(dp(1), Color.argb(70, 217, 220, 227))
         })
         val view = ComposeView(dialog.context).apply {
             setContent { ObsTheme { OverlayPanel(scenes, ::selectScene, ::record, ::hidePanel) } }

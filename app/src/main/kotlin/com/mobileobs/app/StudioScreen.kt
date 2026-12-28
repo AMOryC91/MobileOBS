@@ -162,7 +162,7 @@ fun StudioScreen(vm: StudioViewModel, openStreaming: () -> Unit) {
             }
         }
     }
-    if (dialog.isNotEmpty()) AlertDialog(
+    if (dialog.isNotEmpty()) ObsDialog(
         onDismissRequest = { dialog = "" },
         confirmButton = { TextButton({ dialog = "" }) { Text("Готово") } },
         text = {

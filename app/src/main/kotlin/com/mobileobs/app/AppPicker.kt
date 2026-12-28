@@ -44,7 +44,7 @@ fun AppPicker(close: () -> Unit, pick: (String, String) -> Unit) {
     val apps by produceState<List<AppInfo>?>(null) { value = withContext(Dispatchers.IO) { launchable(context) } }
     var query by remember { mutableStateOf("") }
     var chosen by remember { mutableStateOf<AppInfo?>(null) }
-    AlertDialog(
+    ObsDialog(
         onDismissRequest = close,
         title = { Text("Выбор приложения") },
         text = {

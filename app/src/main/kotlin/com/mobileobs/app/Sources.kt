@@ -6,6 +6,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.roundToInt
@@ -53,24 +64,29 @@ fun Sources(vm: StudioViewModel, selected: Long?, part: Int = -1, onSelect: (Lon
         vm.saveLayer(screen?.copy(content = pkg, name = label) ?: Layer(sceneId = id, type = LayerType.SCREEN,
             name = label, content = pkg, order = (layers.minOfOrNull { it.order } ?: 1) - 1))
     }
-    if (part < 0) Section("Добавить источник") {
-        Chips {
-            AssistChip({ add(LayerType.SCREEN, "Экран") }, { Text("🖥 Экран") },
-                enabled = layers.none { it.type == LayerType.SCREEN })
-            AssistChip({
-                picking = true
-            }, { Text("📱 Приложение") })
-            AddCamera { camera ->
-                vm.saveLayer(Layer(sceneId = id, type = LayerType.CAMERA, name = "Камера", content = camera,
-                    x = 0.6f, y = 0.6f, w = 0.35f, h = 0.35f, order = top))
-            }
-            AssistChip({ image.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                { Text("🖼 Фото") })
-            AssistChip({ add(LayerType.TEXT, "Текст", "Текст") }, { Text("🔤 Текст") })
-            AssistChip({ gif.launch(arrayOf("image/gif", "image/webp", "image/png", "image/apng", "video/mp4")) }, { Text("✨ Баннер") })
-            AssistChip({ add(LayerType.COLOR, "Цвет") }, { Text("🎨 Цвет") })
-        }
+    val (addCamera, cameraError) = rememberAddCamera { camera ->
+        vm.saveLayer(Layer(sceneId = id, type = LayerType.CAMERA, name = "Камера", content = camera,
+            x = 0.6f, y = 0.6f, w = 0.35f, h = 0.35f, order = top))
     }
+    val kinds = listOf(
+        SourceKind("Экран", "Весь дисплей", Icons.Rounded.DesktopWindows,
+            layers.none { it.type == LayerType.SCREEN }) { add(LayerType.SCREEN, "Экран") },
+        SourceKind("Приложение", "Только одно", Icons.Rounded.Apps) { picking = true },
+        SourceKind("Камера", "Вебка поверх", Icons.Rounded.PhotoCamera, click = addCamera),
+        SourceKind("Фото", "Из галереи", Icons.Rounded.Image) {
+            image.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        },
+        SourceKind("Текст", "Надпись", Icons.Rounded.TextFields) { add(LayerType.TEXT, "Текст", "Текст") },
+        SourceKind("Баннер", "GIF и анимация", Icons.Rounded.AutoAwesome) {
+            gif.launch(arrayOf("image/gif", "image/webp", "image/png", "image/apng", "video/mp4"))
+        },
+        SourceKind("Цвет", "Заливка фона", Icons.Rounded.Palette) { add(LayerType.COLOR, "Цвет") },
+    )
+    // В диалоге заголовок не сворачивается, в боковых панелях это обычная секция
+    if (part == -2) {
+        Text("Добавить источник", Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.titleLarge)
+        SourceGrid(kinds, cameraError)
+    } else if (part == -1) Section("Добавить источник") { SourceGrid(kinds, cameraError) }
     if (part == -1) Section("Слои") {
         layers.sortedByDescending { it.order }.forEach { l -> key(l.id) {
             var drag by remember { mutableFloatStateOf(0f) }
@@ -187,6 +203,43 @@ fun Sources(vm: StudioViewModel, selected: Long?, part: Int = -1, onSelect: (Lon
                 Property("Сглаживание", l.smooth, 0f..0.5f) { save(l.copy(smooth = it)) }
             }
         }
+    }
+}
+
+private class SourceKind(val title: String, val hint: String, val icon: ImageVector,
+    val enabled: Boolean = true, val click: () -> Unit)
+
+@Composable
+private fun SourceGrid(kinds: List<SourceKind>, error: String) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val columns = (maxWidth / 112.dp).toInt().coerceIn(2, 4)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        kinds.chunked(columns).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { SourceTile(it, Modifier.weight(1f)) }
+                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable
+private fun SourceTile(kind: SourceKind, modifier: Modifier) {
+    val shape = RoundedCornerShape(16.dp)
+    val ink = MaterialTheme.colorScheme.onSurface
+    Column(
+        modifier.height(112.dp).alpha(if (kind.enabled) 1f else 0.35f).clip(shape)
+            .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.03f))))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), shape)
+            .clickable(enabled = kind.enabled, onClick = kind.click).padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+    ) {
+        Box(Modifier.size(44.dp).background(Color.White.copy(alpha = 0.10f), CircleShape),
+            contentAlignment = Alignment.Center) { Icon(kind.icon, null, tint = ink) }
+        Text(kind.title, Modifier.padding(top = 8.dp), color = ink, maxLines = 1,
+            style = MaterialTheme.typography.labelLarge)
+        Text(if (kind.enabled) kind.hint else "Уже добавлен", color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, style = MaterialTheme.typography.labelSmall)
     }
 }
 

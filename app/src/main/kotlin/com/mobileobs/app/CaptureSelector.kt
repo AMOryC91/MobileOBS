@@ -40,7 +40,7 @@ fun CaptureSelector() {
         OutlinedButton({ menu = true }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
             Text(if (choice.first.isEmpty()) "Весь экран ▾" else "${choice.second} ▾", maxLines = 1)
         }
-        DropdownMenu(menu, { menu = false }) {
+        ObsMenu(menu, { menu = false }) {
             DropdownMenuItem({ Text("Весь экран") }, { menu = false; choose("", "") })
             DropdownMenuItem({ Text("Отдельное приложение…") }, { menu = false; picking = true })
         }

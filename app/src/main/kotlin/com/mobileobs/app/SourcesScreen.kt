@@ -101,7 +101,7 @@ fun SourcesScreen(vm: StudioViewModel) {
                 OutlinedButton({ menu = true }, shape = MaterialTheme.shapes.medium) {
                     Text((scenes.find { it.id == active }?.name ?: "Сцена") + " ▾", maxLines = 1)
                 }
-                DropdownMenu(menu, { menu = false }) {
+                ObsMenu(menu, { menu = false }) {
                     scenes.forEach { s -> DropdownMenuItem({ Text(s.name) }, { menu = false; selected = null; vm.select(s.id) }) }
                 }
             }
@@ -127,9 +127,9 @@ fun SourcesScreen(vm: StudioViewModel) {
             }
         }
     }
-    if (adding) AlertDialog(
+    if (adding) ObsDialog(
         onDismissRequest = { adding = false },
         confirmButton = { TextButton({ adding = false }) { Text("Готово") } },
-        text = { Column { Sources(vm, selected, -2) { selected = it } } },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { Sources(vm, selected, -2) { selected = it } } },
     )
 }

@@ -142,7 +142,7 @@ fun Scenes(vm: StudioViewModel) {
         }
     }
     doomed?.let { id ->
-        AlertDialog(
+        ObsDialog(
             onDismissRequest = { doomed = null },
             title = { Text("Удалить сцену и её источники?") },
             confirmButton = { TextButton(onClick = { vm.delete(id); doomed = null }) { Text("Удалить") } },
