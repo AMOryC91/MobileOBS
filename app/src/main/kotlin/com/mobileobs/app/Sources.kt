@@ -72,7 +72,6 @@ fun Sources(vm: StudioViewModel, selected: Long?, onSelect: (Long) -> Unit) {
         }
     }
     Section("Слои") {
-        Text("Удерживайте и тяните слой, чтобы изменить порядок")
         layers.sortedByDescending { it.order }.forEach { l -> key(l.id) {
             var drag by remember { mutableFloatStateOf(0f) }
             Card(Modifier.fillMaxWidth().clickable { onSelect(l.id) }.pointerInput(l, layers) {

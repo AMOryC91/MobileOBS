@@ -13,6 +13,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -54,16 +56,23 @@ fun RecordingPanel(vm: StudioViewModel) {
         Status.PAUSED -> "Пауза"
         Status.SAVING -> "Сохранение…"
     }, color = tint)
-    Text(time, color = tint, style = androidx.compose.material3.MaterialTheme.typography.headlineMedium)
     if (state.message.isNotEmpty()) Text(state.message)
     val info by com.mobileobs.media.SceneBus.captureInfo.collectAsStateWithLifecycle()
     if (info.isNotEmpty()) Text(info)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (state.status == Status.IDLE) {
-            Button(enabled = !finishing, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = com.mobileobs.core.Live), onClick = {
+            Button(modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(64.dp), shape = androidx.compose.material3.MaterialTheme.shapes.medium, enabled = !finishing, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant), onClick = {
                 if (running) context.startService(RecordingService.command(context, RecordingService.RECORD))
                 else start()
-            }) { Text("START RECORDING") }
+            }) {
+                androidx.compose.foundation.layout.Column(horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                    androidx.compose.foundation.layout.Row {
+                        Text("● ", color = com.mobileobs.core.Live)
+                        Text("Начать запись", color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface)
+                    }
+                    Text(time, color = tint)
+                }
+            }
         } else {
             OutlinedButton(
                 onClick = { context.startService(RecordingService.command(context, RecordingService.PAUSE)) },
@@ -72,7 +81,7 @@ fun RecordingPanel(vm: StudioViewModel) {
             Button(
                 onClick = { context.startService(RecordingService.command(context, RecordingService.STOP)) },
                 enabled = state.status != Status.SAVING,
-            ) { Text("STOP RECORDING") }
+            ) { Text("■ Стоп $time") }
         }
     }
 }
@@ -95,7 +104,7 @@ fun rememberCapture(video: VideoSettings, record: Boolean, audio: Int, gop: Int,
         val app = savedApp(context).first
         com.mobileobs.media.SceneBus.captureApp = app
         if (app.isNotEmpty() && !AppGate.allowed(context)) {
-            Toast.makeText(context, "Включите Mobile OBS в списке и запустите захват ещё раз.",
+            Toast.makeText(context, "Включите Vibe OBS в списке и запустите захват ещё раз.",
                 Toast.LENGTH_LONG).show()
             openUsageAccess(context)
             denied()

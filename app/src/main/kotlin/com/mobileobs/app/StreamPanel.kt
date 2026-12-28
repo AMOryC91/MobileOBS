@@ -256,3 +256,31 @@ private fun AudioSources() {
     Slider(s.micGain, { Mixer.settings.value = s.copy(micGain = it) }, valueRange = 0f..2f, enabled = s.micOn)
     if (hint.isNotEmpty()) Text(hint)
 }
+
+/** Запуск эфира с последним сохранённым профилем; без профиля открывает настройки. */
+@Composable
+fun StreamButton(vm: StudioViewModel, setup: () -> Unit) {
+    val context = LocalContext.current
+    val last = context.getSharedPreferences("stream", 0).getString("last", null)
+    val all = load(context)
+    val p = all.firstOrNull { it.name == last } ?: all.firstOrNull()
+    val state by Streamer.state.collectAsStateWithLifecycle()
+    val running by RecordingService.running.collectAsStateWithLifecycle()
+    val finishing by RecordingService.finishing.collectAsStateWithLifecycle()
+    val capture = rememberCapture(VideoSettings(p?.height ?: 720, p?.fps ?: 30, p?.kbps ?: 3000), false,
+        p?.audio ?: 128, p?.gop ?: 2) { Streamer.stop("Захват экрана отклонён") }
+    Button({
+        if (state.active) Streamer.stop()
+        else if (p == null || p.url.isBlank() || (p.key.isBlank() && (p.url == YOUTUBE || p.url == TWITCH))) setup()
+        else {
+            Streamer.quality = StreamQuality(VideoSettings(p.height, p.fps, p.kbps), p.gop)
+            Streamer.start(p.url, p.key, p.retries, p.delay)
+            if (!running && Streamer.state.value.active) capture()
+        }
+    }, Modifier.fillMaxWidth().height(52.dp), enabled = state.active || !finishing,
+        shape = MaterialTheme.shapes.medium,
+        colors = if (state.active) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+        else ButtonDefaults.buttonColors()) {
+        Text(if (state.active) "Остановить эфир" else "Начать трансляцию", maxLines = 1)
+    }
+}

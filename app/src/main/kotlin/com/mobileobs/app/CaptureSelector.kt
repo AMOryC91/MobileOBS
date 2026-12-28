@@ -27,13 +27,17 @@ fun CaptureSelector() {
         context.getSharedPreferences("capture", 0).edit().putString("app", app).putString("label", label).apply()
     }
     SideEffect { SceneBus.captureApp = choice.first }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(choice.first.isEmpty(), { choose("", "") }, { Text("Весь экран") })
-        FilterChip(choice.first.isNotEmpty(), { picking = true },
-            { Text(if (choice.first.isEmpty()) "Отдельное приложение" else "Приложение: ${choice.second}") })
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton({ menu = true }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
+            Text(if (choice.first.isEmpty()) "Весь экран ▾" else "${choice.second} ▾", maxLines = 1)
+        }
+        DropdownMenu(menu, { menu = false }) {
+            DropdownMenuItem({ Text("Весь экран") }, { menu = false; choose("", "") })
+            DropdownMenuItem({ Text("Отдельное приложение…") }, { menu = false; picking = true })
+        }
     }
     if (choice.first.isNotEmpty()) {
-        Text("В кадре только ${choice.second}. Пока открыто другое приложение, держится последний кадр.")
         if (!AppGate.allowed(context)) {
             Text("Без этого разрешения вместо приложения будет пусто", color = MaterialTheme.colorScheme.error)
             Button({ openUsageAccess(context) }) { Text("Дать доступ к использованию") }

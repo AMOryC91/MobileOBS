@@ -5,6 +5,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
@@ -27,6 +31,9 @@ private val sections = listOf(
     "Recording", "Streaming", "Video Output", "Settings", "Diagnostics",
 )
 
+private val names = listOf("Студия", "Сцены", "Источники", "Аудиомикшер",
+    "Запись", "Трансляция", "Вывод видео", "Настройки", "Диагностика")
+
 private val icons = listOf(
     Icons.Rounded.Dashboard, Icons.Rounded.Movie, Icons.Rounded.Layers,
     Icons.Rounded.GraphicEq, Icons.Rounded.FiberManualRecord, Icons.Rounded.Sensors,
@@ -37,7 +44,9 @@ private val icons = listOf(
 fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
     val nav = rememberNavController()
     val current = nav.currentBackStackEntryAsState().value?.destination?.route ?: "Studio"
-    val wide = LocalConfiguration.current.screenWidthDp >= 600
+    val config = LocalConfiguration.current
+    val wide = config.screenWidthDp >= 600
+    val compact = config.screenWidthDp < 1000 || config.screenHeightDp < 500
     fun open(route: String) = nav.navigate(route) {
         popUpTo("Studio")
         launchSingleTop = true
@@ -48,22 +57,33 @@ fun ObsRoot(vm: StudioViewModel = hiltViewModel()) {
         }
     }
     Surface(Modifier.fillMaxSize()) {
-        if (wide) Row(Modifier.safeDrawingPadding()) {
-            NavigationRail(Modifier.width(104.dp), containerColor = MaterialTheme.colorScheme.surface) {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+        if (wide) Column(Modifier.safeDrawingPadding()) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Image(painterResource(R.drawable.logo), null, Modifier.size(32.dp).clip(CircleShape))
+                Text("Vibe OBS", Modifier.padding(start = 12.dp).weight(1f), style = MaterialTheme.typography.titleMedium)
+                IconButton({ open("Settings") }) { Icon(Icons.Rounded.Settings, "Настройки") }
+            }
+            Row {
+                if (compact) Column(Modifier.width(56.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
                     sections.forEachIndexed { i, it ->
-                        NavigationRailItem(selected = it == current, onClick = { open(it) },
-                            modifier = Modifier.width(104.dp),
-                            icon = { Icon(icons[i], null) },
-                            label = { Text(it, style = MaterialTheme.typography.labelSmall, maxLines = 1) })
+                        IconButton({ open(it) }) {
+                            Icon(icons[i], names[i], tint = if (it == current) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                } else Column(Modifier.width(184.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(8.dp)) {
+                    sections.forEachIndexed { i, it ->
+                        NavigationDrawerItem(label = { Text(names[i], maxLines = 1) }, selected = it == current,
+                            onClick = { open(it) }, icon = { Icon(icons[i], null) },
+                            modifier = Modifier.height(46.dp), shape = MaterialTheme.shapes.medium)
                     }
                 }
+                host(Modifier.weight(1f))
             }
-            host(Modifier.weight(1f))
         } else Column(Modifier.safeDrawingPadding()) {
             ScrollableTabRow(selectedTabIndex = sections.indexOf(current).coerceAtLeast(0)) {
                 sections.forEach {
-                    Tab(selected = it == current, onClick = { open(it) }, text = { Text(it) })
+                    Tab(selected = it == current, onClick = { open(it) }, text = { Text(names[sections.indexOf(it)]) })
                 }
             }
             host(Modifier.weight(1f))
@@ -77,7 +97,7 @@ private fun Screen(route: String, vm: StudioViewModel, openStreaming: () -> Unit
     if (route == "Scenes" || route == "Sources") return SceneEditor(vm)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Panel(route, Modifier.widthIn(max = 840.dp).fillMaxWidth()) {
+        Panel(names[sections.indexOf(route)], Modifier.widthIn(max = 840.dp).fillMaxWidth()) {
             when (route) {
                 "Recording" -> RecordingPanel(vm)
                 "Streaming" -> StreamPanel(vm)

@@ -44,7 +44,6 @@ fun AudioMixer(stacked: Boolean = false) {
         FilterChip(s.agc, { Mixer.settings.value = s.copy(agc = !s.agc) }, { Text("АРУ") })
     }
     Text(m.effects.ifEmpty { "Уровни и фактическое состояние эффектов видны во время записи со звуком." })
-    Text("Если при старте выключены оба источника, MP4 создаётся без аудиодорожки.")
 }
 
 @Composable
