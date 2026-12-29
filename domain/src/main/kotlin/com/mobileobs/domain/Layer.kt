@@ -2,7 +2,7 @@ package com.mobileobs.domain
 
 import kotlinx.coroutines.flow.Flow
 
-enum class LayerType { SCREEN, COLOR, TEXT, IMAGE, CAMERA, BANNER }
+enum class LayerType { SCREEN, COLOR, TEXT, IMAGE, CAMERA, BANNER, BROWSER }
 
 /** Видимый размер камеры. shape: 0 прямоугольник, 1 скруглённый, 2 квадрат, 3 круг. */
 fun cameraBox(shape: Int, fill: Boolean, w: Float, h: Float, sw: Int, sh: Int): Pair<Float, Float> = when {
