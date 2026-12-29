@@ -318,9 +318,27 @@ internal class Compositor(private val context: Context, target: Surface, private
                 val side = maxOf(info.size.width, info.size.height)
                 decoder.setTargetSampleSize(maxOf(1, side / 1280))
             }
-            LayerType.SCREEN, LayerType.CAMERA, LayerType.TEXT, LayerType.BANNER -> null
+            LayerType.SCREEN, LayerType.CAMERA, LayerType.TEXT, LayerType.BANNER, LayerType.BROWSER -> null
         }
     }.getOrNull()
+
+    private val browsers = mutableMapOf<PageSpec, Pair<Int, Long>>()
+
+    private fun browser(layer: Layer) {
+        val spec = layer.pageSpec()
+        report(layer, spec.width, spec.height)
+        val page = BrowserHub.page(spec) ?: return
+        var (id, seen) = browsers[spec] ?: (texture(GLES20.GL_TEXTURE_2D) to 0L)
+        synchronized(page) {
+            if (page.version != seen) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, page.front, 0)
+                seen = page.version
+            }
+        }
+        browsers[spec] = id to seen
+        if (seen > 0) quad(layer, imageProgram, GLES20.GL_TEXTURE_2D, id, identity, spec.width, spec.height)
+    }
 
     private val gifs = mutableMapOf<String, Pair<Int, Anim>?>()
 
@@ -446,7 +464,13 @@ internal class Compositor(private val context: Context, target: Surface, private
             CameraHub.refresh()
         }
         CameraHub.want(context, cam?.content, cam?.fps ?: 0)
+        val pages = layers.filter { it.type == LayerType.BROWSER && it.visible }.map { it.pageSpec() }.toSet()
+        BrowserHub.want(context, this, pages)
+        (browsers.keys - pages).toList().forEach { key ->
+            browsers.remove(key)?.let { GLES20.glDeleteTextures(1, intArrayOf(it.first), 0) }
+        }
         for (layer in layers) {
+            if (layer.type == LayerType.BROWSER) { if (layer.visible) browser(layer); continue }
             if (layer.type == LayerType.SCREEN) {
                 if (preview && SceneBus.sizes.value[layer.id] != source) SceneBus.sizes.value += layer.id to source
                 if (!layer.visible) continue
@@ -515,7 +539,7 @@ internal class Compositor(private val context: Context, target: Surface, private
     private fun quad(layer: Layer, program: Int, target: Int, id: Int, matrix: FloatArray, bw: Int, bh: Int) {
         var width = layer.w * w
         var height = layer.h * h
-        val media = layer.type == LayerType.IMAGE || layer.type == LayerType.SCREEN || layer.type == LayerType.BANNER
+        val media = layer.type == LayerType.IMAGE || layer.type == LayerType.SCREEN || layer.type == LayerType.BANNER || layer.type == LayerType.BROWSER
         val srcW = bw * (1 - layer.cropL - layer.cropR)
         val srcH = bh * (1 - layer.cropT - layer.cropB)
         if (media && layer.scale == 0 && bw > 0) { // вписываем с сохранением пропорций
@@ -803,7 +827,13 @@ internal class Compositor(private val context: Context, target: Surface, private
         pass(copyProgram, scene.id)
     }
 
+    fun idle() {
+        cameraActive(false)
+        BrowserHub.want(context, this, emptySet())
+    }
+
     fun release() {
+        BrowserHub.want(context, this, emptySet())
         videos.values.forEach { it?.release() }
         cameraActive(false)
         camera.release()

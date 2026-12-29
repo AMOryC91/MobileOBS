@@ -24,7 +24,7 @@ class ScenePreviewView(context: Context, private val w: Int, private val h: Int,
                 gl = Compositor(context.applicationContext, surface, w, h, preview = true, composed = composed)
                 while (running) {
                     SceneBus.previewShown = windowVisibility == VISIBLE
-                    if (windowVisibility == VISIBLE) gl?.draw() else gl?.cameraActive(false)
+                    if (windowVisibility == VISIBLE) gl?.draw() else gl?.idle()
                     Thread.sleep(33)
                 }
             }.onFailure { android.util.Log.e("Preview", "render", it) }
