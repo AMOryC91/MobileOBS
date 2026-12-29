@@ -81,7 +81,7 @@ private fun Layer.drawn(cw: Float, ch: Float, src: Pair<Int, Int>?): Offset {
     if (type == LayerType.CAMERA) {
         return cameraBox(shape, fill, box.x, box.y, src?.first ?: 0, src?.second ?: 0).let { Offset(it.first, it.second) }
     }
-    val media = type == LayerType.IMAGE || type == LayerType.SCREEN || type == LayerType.BANNER
+    val media = type == LayerType.IMAGE || type == LayerType.SCREEN || type == LayerType.BANNER || type == LayerType.BROWSER
     if (!media || scale != 0 || src == null || src.first == 0) return box
     val sw = src.first * (1 - cropL - cropR)
     val sh = src.second * (1 - cropT - cropB)
@@ -100,7 +100,7 @@ private val handles = listOf(-1 to -1, 1 to -1, 1 to 1, -1 to 1, 0 to -1, 1 to 0
 /** Перед свободным растяжением: рамка = видимой картинке, чтобы не было скачка и искажения. */
 private fun Layer.freeResize(cw: Float, ch: Float, src: Pair<Int, Int>?): Layer {
     if (lockAspect) return this
-    val media = type == LayerType.IMAGE || type == LayerType.SCREEN || type == LayerType.BANNER
+    val media = type == LayerType.IMAGE || type == LayerType.SCREEN || type == LayerType.BANNER || type == LayerType.BROWSER
     val camera = type == LayerType.CAMERA && (shape >= 2 || !fill)
     if (!(media && scale == 0) && !camera) return this
     val d = drawn(cw, ch, src)

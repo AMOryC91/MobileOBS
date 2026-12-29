@@ -52,6 +52,7 @@ fun SourcesScreen(vm: StudioViewModel) {
                             LayerType.CAMERA -> Icons.Rounded.PhotoCamera
                             LayerType.TEXT -> Icons.Rounded.TextFields
                             LayerType.COLOR -> Icons.Rounded.Palette
+                            LayerType.BROWSER -> Icons.Rounded.Language
                             else -> Icons.Rounded.Image
                         }, null, Modifier.size(20.dp))
                         Text(item.name, Modifier.weight(1f).padding(start = 12.dp), maxLines = 1)

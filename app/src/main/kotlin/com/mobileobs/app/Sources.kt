@@ -34,7 +34,7 @@ import com.mobileobs.domain.*
 import com.mobileobs.media.SceneBus
 
 private val icons = mapOf(LayerType.SCREEN to "🖥", LayerType.COLOR to "🎨", LayerType.TEXT to "🔤",
-    LayerType.IMAGE to "🖼", LayerType.CAMERA to "📷", LayerType.BANNER to "✨")
+    LayerType.IMAGE to "🖼", LayerType.CAMERA to "📷", LayerType.BANNER to "✨", LayerType.BROWSER to "🌐")
 
 @Composable
 fun Sources(vm: StudioViewModel, selected: Long?, part: Int = -1, onSelect: (Long) -> Unit) {
@@ -79,6 +79,11 @@ fun Sources(vm: StudioViewModel, selected: Long?, part: Int = -1, onSelect: (Lon
         SourceKind("Текст", "Надпись", Icons.Rounded.TextFields) { add(LayerType.TEXT, "Текст", "Текст") },
         SourceKind("Баннер", "GIF и анимация", Icons.Rounded.AutoAwesome) {
             gif.launch(arrayOf("image/gif", "image/webp", "image/png", "image/apng", "video/mp4"))
+        },
+        SourceKind("Браузер", "Чат и виджеты", Icons.Rounded.Language) {
+            val (fw, fh) = SceneBus.frameSize.value
+            vm.saveLayer(Layer(sceneId = id, type = LayerType.BROWSER, name = "Браузер", order = top,
+                w = 0.6f, h = (0.45f * fw / fh).coerceAtMost(1f)))
         },
         SourceKind("Цвет", "Заливка фона", Icons.Rounded.Palette) { add(LayerType.COLOR, "Цвет") },
     )
@@ -147,15 +152,16 @@ fun Sources(vm: StudioViewModel, selected: Long?, part: Int = -1, onSelect: (Lon
         }
         Colors(l.bg or (0xFF shl 24)) { save(l.copy(bg = (l.bg and (0xFF shl 24)) or (it and 0xFFFFFF))) }
     }
+    if (l.type == LayerType.BROWSER) Section("Браузер") { BrowserProps(l, ::save) }
     if (l.type == LayerType.CAMERA) Section("Камера") { CameraProps(l, ::save) }
     if (l.type == LayerType.COLOR) Section("Цвет") { Colors(l.color) { save(l.copy(color = it)) } }
-    if (l.type == LayerType.IMAGE || l.type == LayerType.SCREEN || l.type == LayerType.BANNER) Section("Масштаб") {
+    if (l.type == LayerType.IMAGE || l.type == LayerType.SCREEN || l.type == LayerType.BANNER || l.type == LayerType.BROWSER) Section("Масштаб") {
         Pick(listOf("Вписать", "Заполнить", "Растянуть"), l.scale) { save(l.copy(scale = it)) }
     }
     }
     if (part == 0) return
     if (part == 2) return
-    if (l.type == LayerType.IMAGE || l.type == LayerType.SCREEN || l.type == LayerType.BANNER) Section("Обрезка") {
+    if (l.type == LayerType.IMAGE || l.type == LayerType.SCREEN || l.type == LayerType.BANNER || l.type == LayerType.BROWSER) Section("Обрезка") {
         val frame by SceneBus.frameSize.collectAsStateWithLifecycle()
         Property("Слева", l.cropL, 0f..0.45f) { save(l.copy(cropL = it)) }
         Property("Сверху", l.cropT, 0f..0.45f) { save(l.copy(cropT = it)) }
@@ -185,7 +191,7 @@ fun Sources(vm: StudioViewModel, selected: Long?, part: Int = -1, onSelect: (Lon
         val frame by SceneBus.frameSize.collectAsStateWithLifecycle()
         TextButton({
             val src = sizes[l.id]
-            val media = l.type == LayerType.IMAGE || l.type == LayerType.SCREEN || l.type == LayerType.BANNER
+            val media = l.type == LayerType.IMAGE || l.type == LayerType.SCREEN || l.type == LayerType.BANNER || l.type == LayerType.BROWSER
             val (w, h) = if (media && src != null && src.first > 0) {
                 val k = minOf(1f, frame.first.toFloat() / src.first, frame.second.toFloat() / src.second)
                 src.first * k / frame.first to src.second * k / frame.second
